@@ -1,0 +1,58 @@
+# Codemagic: build unsigned BuckshotShell IPA (Godot 4.3 iOS shell)
+# Manual trigger only (no triggering section) so free minutes are not
+# spent on every push. The IPA is unsigned: sign with your own Apple ID
+# (AltStore / Sideloadly) before installing; free signing expires ~7 days.
+# NOT yet run end-to-end (S0): first cloud build must verify Godot iOS
+# export + scheme name + unsigned packaging on a real Mac instance.
+workflows:
+  buckshotshell-ios-unsigned:
+    name: BuckshotShell iOS IPA (unsigned)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+      vars:
+        GODOT_VERSION: "4.3-stable"
+    scripts:
+      - name: Download Godot and export templates
+        script: |
+          curl -sL -o godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_macos.universal.zip"
+          unzip -q godot.zip
+          curl -sL -o templates.tpz "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_export_templates.tpz"
+          mkdir -p "$HOME/Library/Application Support/Godot/export_templates/4.3.stable"
+          unzip -q templates.tpz
+          cp templates/* "$HOME/Library/Application Support/Godot/export_templates/4.3.stable/"
+          ./Godot.app/Contents/MacOS/Godot --version
+      - name: Export iOS Xcode project
+        script: |
+          mkdir -p build/ios
+          ./Godot.app/Contents/MacOS/Godot --headless --path shell --import || true
+          ./Godot.app/Contents/MacOS/Godot --headless --path shell \
+            --export-release "iOS" "$PWD/build/ios/BuckshotShell.xcodeproj"
+          ls -la build/ios
+      - name: Build unsigned .app
+        script: |
+          xcodebuild \
+            -project build/ios/BuckshotShell.xcodeproj \
+            -scheme BuckshotShell \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/derived \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+      - name: Package unsigned IPA
+        script: |
+          APP=$(find build/derived/Build/Products -maxdepth 2 -name '*.app' | head -1)
+          echo "App bundle: $APP"
+          test -n "$APP"
+          rm -rf Payload BuckshotShell.ipa
+          mkdir Payload
+          cp -R "$APP" Payload/
+          zip -r BuckshotShell.ipa Payload
+          ls -lh BuckshotShell.ipa
+    artifacts:
+      - BuckshotShell.ipa
+      - /tmp/xcodebuild_logs/*.log
