@@ -30,6 +30,9 @@ workflows:
           ./Godot.app/Contents/MacOS/Godot --headless --path shell \
             --export-release "iOS" "$PWD/build/ios/BuckshotShell.xcodeproj"
           ls -la build/ios
+          # Godot exits 0 even when export fails on config errors, so
+          # verify the Xcode project was actually produced.
+          test -d build/ios/BuckshotShell.xcodeproj
       - name: Build unsigned .app
         script: |
           xcodebuild \
