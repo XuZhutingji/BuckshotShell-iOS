@@ -20,6 +20,20 @@ const ENTRY_CANDIDATES: Array[String] = [
 var _status: Label
 
 
+# Godot's built-in default font has no CJK glyphs: on iOS the Chinese
+# import help rendered as tofu boxes (Codemagic simulator build
+# 6b2ceec1, 2026-12-24). Use the platform system font instead;
+# SystemFont is implemented on iOS/macOS/Windows/Linux.
+func _cjk_font() -> SystemFont:
+	var font := SystemFont.new()
+	font.font_names = PackedStringArray([
+		"PingFang SC", "Hiragino Sans GB", "STHeiti",
+		"Microsoft YaHei", "Noto Sans CJK SC",
+	])
+	font.allow_system_fallback = true
+	return font
+
+
 func _ready() -> void:
 	_build_ui()
 	var args := OS.get_cmdline_user_args()
@@ -88,19 +102,24 @@ func _build_ui() -> void:
 	vbox.add_theme_constant_override("separation", 16)
 	margin.add_child(vbox)
 
+	var font := _cjk_font()
+
 	var title := Label.new()
 	title.text = "BuckshotShell · S0 外置 PCK 小样"
+	title.add_theme_font_override("font", font)
 	title.add_theme_font_size_override("font_size", 36)
 	vbox.add_child(title)
 
 	_status = Label.new()
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status.add_theme_font_override("font", font)
 	_status.add_theme_font_size_override("font_size", 22)
 	_status.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	vbox.add_child(_status)
 
 	var retry := Button.new()
 	retry.text = "重新检查 game.pck"
+	retry.add_theme_font_override("font", font)
 	retry.custom_minimum_size = Vector2(280, 56)
 	retry.pressed.connect(func() -> void: get_tree().reload_current_scene())
 	vbox.add_child(retry)
