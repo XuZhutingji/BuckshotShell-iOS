@@ -10,7 +10,14 @@ workflows:
     instance_type: mac_mini_m2
     max_build_duration: 60
     environment:
-      xcode: latest
+      # Pin Xcode 26: Godot 4.3's iOS template has no UIScene scene
+      # manifest, and apps built with the iOS 27 SDK (Xcode 27,
+      # 'latest' on 2026-12-24) fail to launch with 'UIScene life
+      # cycle is required for apps built with this SDK' (build
+      # 6b2c8ee8 oslog; home-screen screenshot, no crash report).
+      # Xcode 26 / iOS 26 SDK still launches; revisit when the
+      # shell moves to a Godot version with scene-lifecycle support.
+      xcode: 26.6
       vars:
         GODOT_VERSION: "4.3-stable"
     scripts:
@@ -77,7 +84,14 @@ workflows:
     instance_type: mac_mini_m2
     max_build_duration: 60
     environment:
-      xcode: latest
+      # Pin Xcode 26: Godot 4.3's iOS template has no UIScene scene
+      # manifest, and apps built with the iOS 27 SDK (Xcode 27,
+      # 'latest' on 2026-12-24) fail to launch with 'UIScene life
+      # cycle is required for apps built with this SDK' (build
+      # 6b2c8ee8 oslog; home-screen screenshot, no crash report).
+      # Xcode 26 / iOS 26 SDK still launches; revisit when the
+      # shell moves to a Godot version with scene-lifecycle support.
+      xcode: 26.6
       vars:
         GODOT_VERSION: "4.3-stable"
         BUNDLE_ID: "com.xu.buckshotshell"
