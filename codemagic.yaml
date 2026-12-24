@@ -111,6 +111,12 @@ workflows:
           cp -R shell build/sim-shell
           # Simulator-only patches on the copy; device files untouched.
           sed -i '' 's/renderer\/rendering_method="mobile"/renderer\/rendering_method="gl_compatibility"/' build/sim-shell/project.godot
+          # Godot on phones reads renderer/rendering_method.mobile, which
+          # defaults to "mobile" (Vulkan/MoltenVK) when absent; the base
+          # key alone left the simulator build on Mobile and the app
+          # exited before the first screenshot (2026-12-24, build
+          # 6b2c89ab: home-screen screenshot, terminate found nothing).
+          python3 -c "import pathlib; p=pathlib.Path('build/sim-shell/project.godot'); t=p.read_text(); assert 'rendering_method.mobile' not in t; t=t.replace('renderer/rendering_method=\"gl_compatibility\"', 'renderer/rendering_method=\"gl_compatibility\"\nrenderer/rendering_method.mobile=\"gl_compatibility\"'); p.write_text(t)"
           sed -i '' 's/"4.3", "Mobile"/"4.3", "GL Compatibility"/' build/sim-shell/project.godot
           sed -i '' 's/application\/generate_simulator_library_if_missing=false/application\/generate_simulator_library_if_missing=true/' build/sim-shell/export_presets.cfg
           # Godot enum 0=iPhone (1=iPad-only broke install 2026-12-24)
@@ -167,7 +173,11 @@ workflows:
                       continue
                   m = re.search(r"iPhone (\d+)", name)
                   gen = int(m.group(1)) if m else 0
-                  score = (1 if "Pro Max" in name else 0, gen)
+                  # Exact user device first; do not drift to a newer
+                  # Pro Max on a newer runtime (2026-12-24 picked
+                  # iPhone 18 Pro Max / iOS 27.2 over 17 Pro Max).
+                  score = (1 if name == "iPhone 17 Pro Max" else 0,
+                           1 if "Pro Max" in name else 0, gen, ver)
                   cands.append((score, name, ver, d["udid"]))
           cands.sort(reverse=True)
           assert cands, "no available iPhone simulator"
@@ -182,9 +192,23 @@ workflows:
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" "$APP"
           echo "== launch without game.pck =="
-          xcrun simctl launch "$UDID" "$BUNDLE_ID" | tee sim-logs/launch-no-pck.log
+          xcrun simctl launch "$UDID" "$BUNDLE_ID" --rendering-method gl_compatibility --rendering-driver opengl3 | tee sim-logs/launch-no-pck.log
           sleep 8
           xcrun simctl io "$UDID" screenshot simulator-screenshots/01-no-pack-import-help.png
+          # A screenshot file alone proves nothing (it can be the home
+          # screen after a crash). Capture diagnostics and require the
+          # app process to still be alive.
+          xcrun simctl spawn "$UDID" launchctl list > sim-logs/launchctl-after-no-pck.log 2>&1 || true
+          xcrun simctl spawn "$UDID" log show --last 5m --predicate 'process == "BuckshotShell" OR eventMessage CONTAINS "BuckshotShell"' > sim-logs/app-oslog-no-pck.log 2>&1 || true
+          ls -lt "$HOME/Library/Logs/DiagnosticReports/" > sim-logs/diagnostic-reports.log 2>&1 || true
+          for f in "$HOME"/Library/Logs/DiagnosticReports/BuckshotShell*; do
+            [ -f "$f" ] && cp "$f" "sim-logs/crash-$(basename "$f").log" || true
+          done
+          if ! grep -q "$BUNDLE_ID" sim-logs/launchctl-after-no-pck.log; then
+            echo "ERROR: app not running 8s after no-pack launch (crashed/exited)"
+            tail -100 sim-logs/app-oslog-no-pck.log || true
+            exit 1
+          fi
           CONTAINER=$(xcrun simctl get_app_container "$UDID" "$BUNDLE_ID" data)
           echo "App data container: $CONTAINER" | tee sim-logs/container.log
           test -d "$CONTAINER"
@@ -192,14 +216,24 @@ workflows:
           mkdir -p "$CONTAINER/Documents"
           cp build/test.pck "$CONTAINER/Documents/game.pck"
           ls -lh "$CONTAINER/Documents/"
-          xcrun simctl terminate "$UDID" "$BUNDLE_ID"
+          xcrun simctl terminate "$UDID" "$BUNDLE_ID" || true
           sleep 2
           echo "== launch with Documents/game.pck =="
-          xcrun simctl launch "$UDID" "$BUNDLE_ID" | tee sim-logs/launch-with-pck.log
+          xcrun simctl launch "$UDID" "$BUNDLE_ID" --rendering-method gl_compatibility --rendering-driver opengl3 | tee sim-logs/launch-with-pck.log
           sleep 8
           xcrun simctl io "$UDID" screenshot simulator-screenshots/02-with-pack-loaded.png
-          find "$CONTAINER" -maxdepth 4 -type f | tee sim-logs/container-files.log
-          cat "$CONTAINER/Documents/s0_test_log.txt" | tee sim-logs/s0-test-log.txt
+          xcrun simctl spawn "$UDID" launchctl list > sim-logs/launchctl-after-with-pck.log 2>&1 || true
+          find "$CONTAINER" -maxdepth 6 -type f | tee sim-logs/container-files.log
+          # user:// may not be Documents on every Godot/iOS combo;
+          # find the test log wherever the app wrote it.
+          S0LOG=$(find "$CONTAINER" -name s0_test_log.txt | head -1)
+          echo "s0_test_log.txt: $S0LOG"
+          test -n "$S0LOG"
+          cat "$S0LOG" | tee sim-logs/s0-test-log.txt
+          if ! grep -q "$BUNDLE_ID" sim-logs/launchctl-after-with-pck.log; then
+            echo "ERROR: app not running 8s after with-pack launch"
+            exit 1
+          fi
           grep -q "S0_TEST_SCENE_READY" sim-logs/s0-test-log.txt
           xcrun simctl spawn "$UDID" log show --last 3m --predicate 'process == "BuckshotShell"' > sim-logs/app-oslog.log 2>&1 || true
           grep -E "S0_|Godot Engine" sim-logs/app-oslog.log | head -50 || true
