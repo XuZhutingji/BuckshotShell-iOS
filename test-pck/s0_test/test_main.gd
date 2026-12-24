@@ -7,6 +7,18 @@ var _count_label: Label
 var _log_label: Label
 
 
+# Godot's built-in default font has no CJK glyphs (tofu boxes on iOS,
+# Codemagic simulator build 6b2ceec1). Use the platform system font.
+func _cjk_font() -> SystemFont:
+	var font := SystemFont.new()
+	font.font_names = PackedStringArray([
+		"PingFang SC", "Hiragino Sans GB", "STHeiti",
+		"Microsoft YaHei", "Noto Sans CJK SC",
+	])
+	font.allow_system_fallback = true
+	return font
+
+
 func _ready() -> void:
 	_build_ui()
 	_log("S0_TEST_SCENE_READY")
@@ -57,29 +69,36 @@ func _build_ui() -> void:
 	vbox.add_theme_constant_override("separation", 14)
 	margin.add_child(vbox)
 
+	var font := _cjk_font()
+
 	var title := Label.new()
 	title.text = "外置 PCK 加载成功！"
+	title.add_theme_font_override("font", font)
 	title.add_theme_font_size_override("font_size", 48)
 	vbox.add_child(title)
 
 	var sub := Label.new()
 	sub.text = "这是自制测试场景，来自 Documents 里的 game.pck，不是原版游戏。"
+	sub.add_theme_font_override("font", font)
 	sub.add_theme_font_size_override("font_size", 22)
 	vbox.add_child(sub)
 
 	_count_label = Label.new()
 	_count_label.text = "已点击：0 次"
+	_count_label.add_theme_font_override("font", font)
 	_count_label.add_theme_font_size_override("font_size", 28)
 	vbox.add_child(_count_label)
 
 	var button := Button.new()
 	button.text = "点我计数"
 	button.custom_minimum_size = Vector2(320, 64)
+	button.add_theme_font_override("font", font)
 	button.add_theme_font_size_override("font_size", 28)
 	button.pressed.connect(_on_button_pressed)
 	vbox.add_child(button)
 
 	_log_label = Label.new()
+	_log_label.add_theme_font_override("font", font)
 	_log_label.add_theme_font_size_override("font_size", 18)
 	_log_label.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	vbox.add_child(_log_label)
