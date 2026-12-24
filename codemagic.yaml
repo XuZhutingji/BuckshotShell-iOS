@@ -205,8 +205,9 @@ workflows:
           xcrun simctl boot "$UDID" || xcrun simctl list devices | grep "$UDID" | grep -q Booted
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" "$APP"
+          # --audio-driver Dummy: simulator-only; CoreAudio init deadlocked in build 6b2cadbb (AudioOutputUnitStart -50, AudioToolbox RPC timeout abort). Device build keeps real audio.
           echo "== launch without game.pck =="
-          xcrun simctl launch "$UDID" "$BUNDLE_ID" --rendering-method gl_compatibility --rendering-driver opengl3 | tee sim-logs/launch-no-pck.log
+          xcrun simctl launch "$UDID" "$BUNDLE_ID" --rendering-method gl_compatibility --rendering-driver opengl3 --audio-driver Dummy | tee sim-logs/launch-no-pck.log
           sleep 8
           xcrun simctl io "$UDID" screenshot simulator-screenshots/01-no-pack-import-help.png
           # A screenshot file alone proves nothing (it can be the home
@@ -233,7 +234,7 @@ workflows:
           xcrun simctl terminate "$UDID" "$BUNDLE_ID" || true
           sleep 2
           echo "== launch with Documents/game.pck =="
-          xcrun simctl launch "$UDID" "$BUNDLE_ID" --rendering-method gl_compatibility --rendering-driver opengl3 | tee sim-logs/launch-with-pck.log
+          xcrun simctl launch "$UDID" "$BUNDLE_ID" --rendering-method gl_compatibility --rendering-driver opengl3 --audio-driver Dummy | tee sim-logs/launch-with-pck.log
           sleep 8
           xcrun simctl io "$UDID" screenshot simulator-screenshots/02-with-pack-loaded.png
           xcrun simctl spawn "$UDID" launchctl list > sim-logs/launchctl-after-with-pck.log 2>&1 || true
