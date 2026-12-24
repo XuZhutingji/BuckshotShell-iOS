@@ -59,3 +59,149 @@ workflows:
     artifacts:
       - BuckshotShell.ipa
       - /tmp/xcodebuild_logs/*.log
+
+  # Simulator test (manual): build for iphonesimulator, boot the closest
+  # Pro Max simulator, screenshot no-pack help UI, then drop a freshly
+  # exported test.pck as Documents/game.pck and screenshot the loaded
+  # test scene. Notes:
+  # - Official Godot 4.3 templates lack an arm64 simulator library;
+  #   generate_simulator_library_if_missing=true auto-generates it from
+  #   the device library (Godot docs, EditorExportPlatformIOS).
+  # - The iOS simulator only supports the Compatibility renderer, so the
+  #   simulator build uses a COPY of shell/ patched to gl_compatibility;
+  #   the device preset/project are untouched.
+  # - test.pck is binary and not in the repo; it is exported on the fly
+  #   from test-pck/ during this build.
+  buckshotshell-ios-simulator-test:
+    name: BuckshotShell iOS Simulator Test
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+      vars:
+        GODOT_VERSION: "4.3-stable"
+        BUNDLE_ID: "com.xu.buckshotshell"
+    scripts:
+      - name: Download Godot and export templates
+        script: |
+          set -x
+          mkdir -p sim-logs simulator-screenshots
+          curl -sL -o godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_macos.universal.zip"
+          unzip -q godot.zip
+          curl -sL -o templates.tpz "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_export_templates.tpz"
+          mkdir -p "$HOME/Library/Application Support/Godot/export_templates/4.3.stable"
+          unzip -q templates.tpz
+          cp templates/* "$HOME/Library/Application Support/Godot/export_templates/4.3.stable/"
+          ./Godot.app/Contents/MacOS/Godot --version | tee sim-logs/godot-version.log
+          xcodebuild -version | tee sim-logs/xcode-version.log
+          xcrun simctl list devices available | tee sim-logs/simulators-available.log
+      - name: Export test.pck on the fly
+        script: |
+          set -x
+          mkdir -p build
+          ./Godot.app/Contents/MacOS/Godot --headless --path test-pck --import 2>&1 | tee sim-logs/import-test-pck.log || true
+          ./Godot.app/Contents/MacOS/Godot --headless --path test-pck \
+            --export-pack "S0 Test PCK" "$PWD/build/test.pck" 2>&1 | tee sim-logs/export-test-pck.log
+          ls -lh build/test.pck
+          test -s build/test.pck
+      - name: Prepare simulator shell copy and export Xcode project
+        script: |
+          set -x
+          rm -rf build/sim-shell build/ios-sim
+          cp -R shell build/sim-shell
+          # Simulator-only patches on the copy; device files untouched.
+          sed -i '' 's/renderer\/rendering_method="mobile"/renderer\/rendering_method="gl_compatibility"/' build/sim-shell/project.godot
+          sed -i '' 's/"4.3", "Mobile"/"4.3", "GL Compatibility"/' build/sim-shell/project.godot
+          sed -i '' 's/application\/generate_simulator_library_if_missing=false/application\/generate_simulator_library_if_missing=true/' build/sim-shell/export_presets.cfg
+          grep -n "rendering_method" build/sim-shell/project.godot
+          grep -n "generate_simulator" build/sim-shell/export_presets.cfg
+          mkdir -p build/ios-sim
+          ./Godot.app/Contents/MacOS/Godot --headless --path build/sim-shell --import 2>&1 | tee sim-logs/import-sim-shell.log || true
+          ./Godot.app/Contents/MacOS/Godot --headless --path build/sim-shell \
+            --export-release "iOS" "$PWD/build/ios-sim/BuckshotShell.xcodeproj" 2>&1 | tee sim-logs/export-ios-sim.log
+          ls -la build/ios-sim
+          test -d build/ios-sim/BuckshotShell.xcodeproj
+          find build/ios-sim -name "*.xcframework" -maxdepth 3 | tee sim-logs/xcframeworks.log
+      - name: Build for iOS Simulator
+        script: |
+          set -x
+          xcodebuild \
+            -project build/ios-sim/BuckshotShell.xcodeproj \
+            -scheme BuckshotShell \
+            -configuration Release \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/derived-sim \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee sim-logs/xcodebuild-simulator.log
+          APP=$(find build/derived-sim/Build/Products -maxdepth 2 -name '*.app' | head -1)
+          echo "Simulator app: $APP" | tee sim-logs/app-path.log
+          test -n "$APP"
+          echo "$APP" > sim-logs/app-path.txt
+      - name: Boot simulator, install, screenshot no-pack and with-pack
+        script: |
+          set -x
+          APP=$(cat sim-logs/app-path.txt)
+          # Pick closest available Pro Max (prefer 17, then 16, 15...),
+          # else any available iPhone. Record name/runtime/UDID.
+          xcrun simctl list devices available -j > sim-logs/devices.json
+          python3 - <<'PYEOF' | tee simulator-info.txt
+          import json, re
+          data = json.load(open("sim-logs/devices.json"))
+          cands = []
+          for runtime, devs in data["devices"].items():
+              if "iOS" not in runtime:
+                  continue
+              ver = runtime.rsplit("iOS-", 1)[-1].replace("-", ".")
+              for d in devs:
+                  if not d.get("isAvailable", True):
+                      continue
+                  name = d["name"]
+                  if "iPhone" not in name:
+                      continue
+                  m = re.search(r"iPhone (\d+)", name)
+                  gen = int(m.group(1)) if m else 0
+                  score = (1 if "Pro Max" in name else 0, gen)
+                  cands.append((score, name, ver, d["udid"]))
+          cands.sort(reverse=True)
+          assert cands, "no available iPhone simulator"
+          _, name, ver, udid = cands[0]
+          print(f"SIMULATOR_NAME={name}")
+          print(f"SIMULATOR_IOS={ver}")
+          print(f"SIMULATOR_UDID={udid}")
+          open("sim-logs/sim.env", "w").write(f"{udid}\n{name}\n{ver}\n")
+          PYEOF
+          UDID=$(sed -n 1p sim-logs/sim.env)
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "$APP"
+          echo "== launch without game.pck =="
+          xcrun simctl launch "$UDID" "$BUNDLE_ID" | tee sim-logs/launch-no-pck.log
+          sleep 8
+          xcrun simctl io "$UDID" screenshot simulator-screenshots/01-no-pack-import-help.png
+          CONTAINER=$(xcrun simctl get_app_container "$UDID" "$BUNDLE_ID" data)
+          echo "App data container: $CONTAINER" | tee sim-logs/container.log
+          ls -la "$CONTAINER" | tee -a sim-logs/container.log || true
+          mkdir -p "$CONTAINER/Documents"
+          cp build/test.pck "$CONTAINER/Documents/game.pck"
+          ls -lh "$CONTAINER/Documents/"
+          xcrun simctl terminate "$UDID" "$BUNDLE_ID" || true
+          sleep 2
+          echo "== launch with Documents/game.pck =="
+          xcrun simctl launch "$UDID" "$BUNDLE_ID" | tee sim-logs/launch-with-pck.log
+          sleep 8
+          xcrun simctl io "$UDID" screenshot simulator-screenshots/02-with-pack-loaded.png
+          find "$CONTAINER" -maxdepth 4 -type f | tee sim-logs/container-files.log
+          cat "$CONTAINER/Documents/s0_test_log.txt" 2>/dev/null | tee sim-logs/s0-test-log.txt || echo "no s0_test_log.txt in Documents" | tee sim-logs/s0-test-log.txt
+          xcrun simctl spawn "$UDID" log show --last 3m --predicate 'process == "BuckshotShell"' > sim-logs/app-oslog.log 2>&1 || true
+          grep -E "S0_|Godot Engine" sim-logs/app-oslog.log | head -50 || true
+          ls -lh simulator-screenshots/
+          test -s simulator-screenshots/01-no-pack-import-help.png
+          test -s simulator-screenshots/02-with-pack-loaded.png
+    artifacts:
+      - simulator-screenshots/*.png
+      - simulator-info.txt
+      - sim-logs/*.log
+      - sim-logs/*.txt
