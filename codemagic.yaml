@@ -84,7 +84,7 @@ workflows:
     scripts:
       - name: Download Godot and export templates
         script: |
-          set -x
+          set -euxo pipefail
           mkdir -p sim-logs simulator-screenshots
           curl -sL -o godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_macos.universal.zip"
           unzip -q godot.zip
@@ -97,7 +97,7 @@ workflows:
           xcrun simctl list devices available | tee sim-logs/simulators-available.log
       - name: Export test.pck on the fly
         script: |
-          set -x
+          set -euxo pipefail
           mkdir -p build
           ./Godot.app/Contents/MacOS/Godot --headless --path test-pck --import 2>&1 | tee sim-logs/import-test-pck.log || true
           ./Godot.app/Contents/MacOS/Godot --headless --path test-pck \
@@ -106,15 +106,18 @@ workflows:
           test -s build/test.pck
       - name: Prepare simulator shell copy and export Xcode project
         script: |
-          set -x
+          set -euxo pipefail
           rm -rf build/sim-shell build/ios-sim
           cp -R shell build/sim-shell
           # Simulator-only patches on the copy; device files untouched.
           sed -i '' 's/renderer\/rendering_method="mobile"/renderer\/rendering_method="gl_compatibility"/' build/sim-shell/project.godot
           sed -i '' 's/"4.3", "Mobile"/"4.3", "GL Compatibility"/' build/sim-shell/project.godot
           sed -i '' 's/application\/generate_simulator_library_if_missing=false/application\/generate_simulator_library_if_missing=true/' build/sim-shell/export_presets.cfg
+          # Godot enum 0=iPhone (1=iPad-only broke install 2026-12-24)
+          sed -i '' 's/application\/targeted_device_family=.*/application\/targeted_device_family=0/' build/sim-shell/export_presets.cfg
           grep -n "rendering_method" build/sim-shell/project.godot
           grep -n "generate_simulator" build/sim-shell/export_presets.cfg
+          grep -n "targeted_device_family" build/sim-shell/export_presets.cfg
           mkdir -p build/ios-sim
           ./Godot.app/Contents/MacOS/Godot --headless --path build/sim-shell --import 2>&1 | tee sim-logs/import-sim-shell.log || true
           ./Godot.app/Contents/MacOS/Godot --headless --path build/sim-shell \
@@ -124,7 +127,7 @@ workflows:
           find build/ios-sim -name "*.xcframework" -maxdepth 3 | tee sim-logs/xcframeworks.log
       - name: Build for iOS Simulator
         script: |
-          set -x
+          set -euxo pipefail
           xcodebuild \
             -project build/ios-sim/BuckshotShell.xcodeproj \
             -scheme BuckshotShell \
@@ -132,9 +135,10 @@ workflows:
             -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath build/derived-sim \
-            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_ALLOWED=YES \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_IDENTITY="-" \
+            TARGETED_DEVICE_FAMILY="1" \
             build 2>&1 | tee sim-logs/xcodebuild-simulator.log
           APP=$(find build/derived-sim/Build/Products -maxdepth 2 -name '*.app' | head -1)
           echo "Simulator app: $APP" | tee sim-logs/app-path.log
@@ -142,7 +146,7 @@ workflows:
           echo "$APP" > sim-logs/app-path.txt
       - name: Boot simulator, install, screenshot no-pack and with-pack
         script: |
-          set -x
+          set -euxo pipefail
           APP=$(cat sim-logs/app-path.txt)
           # Pick closest available Pro Max (prefer 17, then 16, 15...),
           # else any available iPhone. Record name/runtime/UDID.
@@ -174,7 +178,7 @@ workflows:
           open("sim-logs/sim.env", "w").write(f"{udid}\n{name}\n{ver}\n")
           PYEOF
           UDID=$(sed -n 1p sim-logs/sim.env)
-          xcrun simctl boot "$UDID" || true
+          xcrun simctl boot "$UDID" || xcrun simctl list devices | grep "$UDID" | grep -q Booted
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" "$APP"
           echo "== launch without game.pck =="
@@ -183,18 +187,20 @@ workflows:
           xcrun simctl io "$UDID" screenshot simulator-screenshots/01-no-pack-import-help.png
           CONTAINER=$(xcrun simctl get_app_container "$UDID" "$BUNDLE_ID" data)
           echo "App data container: $CONTAINER" | tee sim-logs/container.log
-          ls -la "$CONTAINER" | tee -a sim-logs/container.log || true
+          test -d "$CONTAINER"
+          ls -la "$CONTAINER" | tee -a sim-logs/container.log
           mkdir -p "$CONTAINER/Documents"
           cp build/test.pck "$CONTAINER/Documents/game.pck"
           ls -lh "$CONTAINER/Documents/"
-          xcrun simctl terminate "$UDID" "$BUNDLE_ID" || true
+          xcrun simctl terminate "$UDID" "$BUNDLE_ID"
           sleep 2
           echo "== launch with Documents/game.pck =="
           xcrun simctl launch "$UDID" "$BUNDLE_ID" | tee sim-logs/launch-with-pck.log
           sleep 8
           xcrun simctl io "$UDID" screenshot simulator-screenshots/02-with-pack-loaded.png
           find "$CONTAINER" -maxdepth 4 -type f | tee sim-logs/container-files.log
-          cat "$CONTAINER/Documents/s0_test_log.txt" 2>/dev/null | tee sim-logs/s0-test-log.txt || echo "no s0_test_log.txt in Documents" | tee sim-logs/s0-test-log.txt
+          cat "$CONTAINER/Documents/s0_test_log.txt" | tee sim-logs/s0-test-log.txt
+          grep -q "S0_TEST_SCENE_READY" sim-logs/s0-test-log.txt
           xcrun simctl spawn "$UDID" log show --last 3m --predicate 'process == "BuckshotShell"' > sim-logs/app-oslog.log 2>&1 || true
           grep -E "S0_|Godot Engine" sim-logs/app-oslog.log | head -50 || true
           ls -lh simulator-screenshots/
