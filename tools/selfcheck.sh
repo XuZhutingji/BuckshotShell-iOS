@@ -35,6 +35,9 @@ rm -rf "$FAKE_HOME"; mkdir -p "$FAKE_HOME"
 HOME="$FAKE_HOME" "$GODOT" --headless --path "$ROOT/shell" -- --pck="$ROOT/build/fake-game.pck" --s0-selftest 2>&1 | tee "$ROOT/logs/run-fake-game.log"
 grep -q "S3_PROJECT_CONFIG_APPLIED actions=9 buses=5 settings=seeded" "$ROOT/logs/run-fake-game.log"
 grep -q "FAKE_MENU_READY buses=5 settings_ok=true" "$ROOT/logs/run-fake-game.log"
+grep -q "S5_LOG" "$ROOT/logs/run-fake-game.log"
+FAKE_LOG=$(find "$FAKE_HOME" -name "加载日志.txt" | head -1)
+test -n "$FAKE_LOG" && grep -q "切到菜单场景" "$FAKE_LOG" && echo "load log file OK: $FAKE_LOG"
 ! grep -q "SCRIPT ERROR" "$ROOT/logs/run-fake-game.log"
 if [ -f "$ROOT/game-source/converted/game.pck" ]; then
   echo "=== run 4: real converted pack (local only, if present) ==="
@@ -43,6 +46,9 @@ if [ -f "$ROOT/game-source/converted/game.pck" ]; then
   timeout 60 env HOME="$REAL_HOME" "$GODOT" --headless --path "$ROOT/shell" -- --pck="$ROOT/game-source/converted/game.pck" 2>&1 | tee "$ROOT/logs/run-real-game.log" || true
   grep -q "S3_PROJECT_CONFIG_APPLIED" "$ROOT/logs/run-real-game.log"
   grep -q "user entered scene: menu" "$ROOT/logs/run-real-game.log"
+  grep -q "S5_LOG.*线程加载完成" "$ROOT/logs/run-real-game.log"
+  REAL_LOG=$(find "$REAL_HOME" -name "加载日志.txt" | head -1)
+  test -n "$REAL_LOG" && grep -q "GlobalSteam：_ready 跑完" "$REAL_LOG" && echo "real load log OK: $REAL_LOG"
   ! grep -q "SCRIPT ERROR" "$ROOT/logs/run-real-game.log"
   ! grep -q "out of bounds (buses" "$ROOT/logs/run-real-game.log"
 fi
