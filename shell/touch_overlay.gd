@@ -12,6 +12,15 @@ extends CanvasLayer
 ##   Hide any GeometryInstance3D whose transparency is ~1 and restore
 ##   it when the animation brings transparency back down. Fully
 ##   transparent == invisible, so this cannot hide visible content.
+##   Node list is cached per scene (v8 full-tree recursion every 0.1s
+##   could spike frame time in the main scene).
+## - Color compensation: device v8 looked washed out (live/blank
+##   shells barely red/blue, health symbols white blocks). The game
+##   env uses adjustment brightness=1.49, saturation=0.26-0.36 tuned
+##   for Forward+; on Mobile it renders far paler. Per scene, pull
+##   brightness down and saturation/contrast up once.
+## - Frame-spike log: delta > 50ms appended to user://加载日志.txt
+##   (throttled) so stutter reports come with evidence.
 
 var safe_left := 62.0
 var safe_right := 62.0
@@ -19,6 +28,10 @@ var safe_bottom := 20.0
 var _touches := {}
 var _hidden_by_us := {}  # instance_id -> true
 var _scan_cooldown := 0.0
+var _cached_scene: Node = null
+var _gi_cache: Array = []  # GeometryInstance3D, rebuilt per scene
+var _spike_cooldown := 0.0
+var _spike_count := 0
 
 
 func _ready() -> void:
@@ -47,20 +60,67 @@ func _input(event: InputEvent) -> void:
 
 
 func _process(delta: float) -> void:
+	_spike_cooldown -= delta
+	if delta > 0.05 and _spike_cooldown <= 0.0:
+		_spike_cooldown = 2.0
+		_spike_count += 1
+		var scene := get_tree().current_scene
+		var line := "帧卡顿 #%d %.0fms 场景=%s" % [_spike_count,
+				delta * 1000.0, scene.name if scene else "?"]
+		print("S8_FRAME_SPIKE ", line)
+		var f := FileAccess.open("user://加载日志.txt",
+				FileAccess.READ_WRITE)
+		if f:
+			f.seek_end()
+			f.store_line(line)
+			f.close()
 	_scan_cooldown -= delta
 	if _scan_cooldown > 0.0:
 		return
-	_scan_cooldown = 0.1
+	_scan_cooldown = 0.25
 	var scene := get_tree().current_scene
 	if scene == null:
 		return
-	_sync_transparency(scene)
+	if scene != _cached_scene:
+		_cached_scene = scene
+		_gi_cache.clear()
+		_hidden_by_us.clear()
+		_collect(scene)
+		_patch_environment(scene)
+		print("S8_SCENE_CACHE scene=", scene.name, " gi=", _gi_cache.size())
+	_sync_transparency()
 
 
-func _sync_transparency(node: Node) -> void:
+func _collect(node: Node) -> void:
 	if node is GeometryInstance3D:
-		var gi := node as GeometryInstance3D
-		var id := gi.get_instance_id()
+		_gi_cache.append(node)
+	for child in node.get_children():
+		_collect(child)
+
+
+func _patch_environment(node: Node) -> void:
+	if node is WorldEnvironment:
+		var env := (node as WorldEnvironment).environment
+		if env and env.adjustment_enabled:
+			var before := "bright=%.2f contrast=%.2f sat=%.2f" % [
+					env.adjustment_brightness, env.adjustment_contrast,
+					env.adjustment_saturation]
+			env.adjustment_brightness = minf(env.adjustment_brightness, 1.12)
+			env.adjustment_contrast = maxf(env.adjustment_contrast, 1.02)
+			env.adjustment_saturation = clampf(
+					env.adjustment_saturation * 2.2, 0.55, 0.85)
+			print("S8_COLOR_PATCH ", before, " -> bright=%.2f contrast=%.2f sat=%.2f"
+					% [env.adjustment_brightness, env.adjustment_contrast,
+					env.adjustment_saturation])
+	for child in node.get_children():
+		_patch_environment(child)
+
+
+func _sync_transparency() -> void:
+	for gi in _gi_cache:
+		if not is_instance_valid(gi):
+			continue
+		var id: int = gi.get_instance_id()
 		if gi.transparency >= 0.99:
 			if gi.visible:
 				gi.visible = false
@@ -70,5 +130,3 @@ func _sync_transparency(node: Node) -> void:
 			gi.visible = true
 			_hidden_by_us.erase(id)
 			print("SHELL_TRANSPARENCY_SHOW ", gi.get_path())
-	for child in node.get_children():
-		_sync_transparency(child)

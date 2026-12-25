@@ -19,12 +19,13 @@ GlobalSteam="*res://global_steam_placeholder.gd"
 [display]
 # Game design resolution is 960x540 (original project.binary).
 # 956x440 (2026-12-25 v7) squeezed/clipped the 540-tall UI: language
-# list off-center, taps missed. expand widens 16:9 to the phone ratio,
-# anchored UI stays centered, 3D FOV widens.
+# list off-center, taps missed. keep letterboxes 16:9 centered on
+# 19.5:9: expand (v8) exposed the transition mask's right edge and
+# offset touch raycasts vs visuals; keep makes UI/touch/mask align.
 window/size/viewport_width=960
 window/size/viewport_height=540
 window/stretch/mode="canvas_items"
-window/stretch/aspect="expand"
+window/stretch/aspect="keep"
 window/handheld/orientation=4
 
 [audio]
@@ -40,4 +41,4 @@ pointing/emulate_mouse_from_touch=true
 [rendering]
 renderer/rendering_method="mobile"
 textures/vram_compression/import_etc2_astc=true
-environment/defaults/default_clear_color=Color(0.05, 0.07, 0.06, 1)
+environment/defaults/default_clear_color=Color(0, 0, 0, 1)

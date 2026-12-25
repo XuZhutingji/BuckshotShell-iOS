@@ -2050,14 +2050,15 @@ func _audio_diagnostics() -> void:
 
 
 func _apply_stretch() -> void:
-	# Design resolution 960x540, expand to fill 19.5:9. Belt-and-braces
-	# on top of shell/project.godot so an old pack's settings can
-	# never squeeze the UI again (device v7: 956x440 clipped it).
+	# Design resolution 960x540, keep = letterbox centered on 19.5:9.
+	# expand (v8) exposed the transition mask's right edge and offset
+	# touch raycasts from visuals; keep aligns UI, mask and touch 1:1
+	# (black bars absorb the extra width + Dynamic Island).
 	var win := get_window()
 	win.content_scale_size = Vector2i(960, 540)
 	win.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
-	win.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
-	_log("显示 960x540 expand 窗口=%s" % str(win.size))
+	win.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_KEEP
+	_log("显示 960x540 keep黑边居中 窗口=%s" % str(win.size))
 	print("S7_STRETCH size=%s window=%s" % [
 			str(win.content_scale_size), str(win.size)])
 

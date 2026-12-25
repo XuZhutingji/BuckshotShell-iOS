@@ -7,7 +7,7 @@ converted game.pck for the Godot 4.3 iOS shell:
     NOTE: Godot 4.3 Image::Format only exposes ASTC 4x4 and 8x8
     (no 6x6), so: 4x4 for UI/text/small/normal-map textures,
     8x8 for large (>=1024px) non-UI albedo textures.
-  - project.binary patched: Mobile renderer, 960x540 expand, touch emulation,
+  - project.binary patched: Mobile renderer, 960x540 keep-letterbox, touch emulation,
     Steam stub + touch overlay autoloads injected (_shell/).
   - .import remaps updated .s3tc/.bptc -> .astc.
 Output stays under game-source/converted/. Never upload the output.
@@ -294,13 +294,13 @@ def patch_project_binary(blob):
                 e[1] = _variant(v); return
         entries.append([k, _variant(v)])
     setk("application/config/features", ["4.3", "Mobile"])
-    # Original design resolution 960x540; expand (not keep) fills the
-    # 19.5:9 phone screen, anchored UI stays centered. 956x440/keep
-    # clipped the UI on device (2026-12-25 v7).
+    # Original design resolution 960x540; keep letterboxes it centered
+    # on 19.5:9. expand (v8) exposed transition-mask edge + offset
+    # touch coordinates; 956x440 squeezed UI (v7).
     setk("display/window/size/viewport_width", 960)
     setk("display/window/size/viewport_height", 540)
     setk("display/window/stretch/mode", "canvas_items")
-    setk("display/window/stretch/aspect", "expand")
+    setk("display/window/stretch/aspect", "keep")
     # 3=Playback; default Ambient is silenced by the iOS silent switch.
     setk("audio/general/ios/session_category", 3)
     setk("display/window/handheld/orientation", 4)  # landscape
