@@ -47,6 +47,8 @@ if [ -f "$ROOT/game-source/converted/game.pck" ]; then
   grep -q "S3_PROJECT_CONFIG_APPLIED" "$ROOT/logs/run-real-game.log"
   grep -q "user entered scene: menu" "$ROOT/logs/run-real-game.log"
   grep -q "S5_LOG.*线程加载完成" "$ROOT/logs/run-real-game.log"
+  grep -qE "S6_IMPORT_FIX (fixed=[0-9]+ ok=true|cached ok=true|none)" "$ROOT/logs/run-real-game.log"
+  grep -q "依赖检查完，失败 0 个" "$ROOT/logs/run-real-game.log"
   REAL_LOG=$(find "$REAL_HOME" -name "加载日志.txt" | head -1)
   test -n "$REAL_LOG" && grep -q "GlobalSteam：_ready 跑完" "$REAL_LOG" && echo "real load log OK: $REAL_LOG"
   ! grep -q "SCRIPT ERROR" "$ROOT/logs/run-real-game.log"

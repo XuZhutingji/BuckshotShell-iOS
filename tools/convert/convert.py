@@ -18,11 +18,13 @@ import numpy as np
 from PIL import Image
 
 ROOT = os.path.expanduser("~/workspace/buckshot-ios-shell")
-EXE = os.path.join(ROOT, "game-source/Buckshot Roulette.exe")
-OUTDIR = os.path.join(ROOT, "game-source/converted")
+EXE = os.environ.get("BUCKSHOT_EXE",
+                     os.path.join(ROOT, "game-source/Buckshot Roulette.exe"))
+OUTDIR = os.environ.get("BUCKSHOT_OUTDIR",
+                        os.path.join(ROOT, "game-source/converted"))
 WORK = os.path.join(OUTDIR, "work")
-ASTCENC = "/tmp/s1/bin/astcenc-sse4.1"
-GODOT = "/tmp/s1/Godot_v4.3-stable_linux.x86_64"
+ASTCENC = os.environ.get("ASTCENC", "/tmp/s1/bin/astcenc-sse4.1")
+GODOT = os.environ.get("GODOT", "/tmp/s1/Godot_v4.3-stable_linux.x86_64")
 
 FMT_DXT1, FMT_DXT5, FMT_DXT_RA_AS_RG, FMT_BPTC_RGBFU = 17, 19, 34, 24
 FMT_ASTC_4x4, FMT_ASTC_8x8 = 35, 37
@@ -207,7 +209,16 @@ def convert_texture(path, blob, tmpdir):
     return bytes(header) + payload, f"fmt{c['fmt']}->{block}x{block}({why}) {c['w']}x{c['h']} mips{c['mips']}"
 
 def decode_bptc_via_godot(path, blob, tmpdir):
-    """Single HDR BPTC texture: let Godot CPU-decompress, clamp to RGBA8."""
+    """Single HDR BPTC texture: BC6H decode clamped to RGBA8.
+    Prefer texture2ddecoder (no Godot needed); fall back to Godot."""
+    try:
+        import texture2ddecoder
+        c = parse_ctex(blob)
+        payload = blob[52:52 + c['w2'] * c['h2']]  # BC6H: 1 byte/px
+        out = texture2ddecoder.decode_bc6(payload, c['w2'], c['h2'])
+        return np.frombuffer(out, dtype=np.uint8).reshape(c['h2'], c['w2'], 4).copy()
+    except ImportError:
+        pass
     proj = os.path.join(tmpdir, "bptc_proj"); os.makedirs(proj, exist_ok=True)
     open(os.path.join(proj, "tex.ctex"), 'wb').write(blob)
     open(os.path.join(proj, "project.godot"), 'w').write(
@@ -222,6 +233,34 @@ def decode_bptc_via_godot(path, blob, tmpdir):
     subprocess.run([GODOT, "--headless", "--path", proj, "-s", "dec.gd"],
                    check=True, capture_output=True, timeout=120)
     return np.array(Image.open(os.path.join(proj, "out.png")).convert('RGBA'))
+
+def fix_import_text(txt):
+    """Rewrite a VRAM texture .import remap for the converted pack.
+
+    Root cause of the device v6 failure (2026-12-25): renaming the
+    target .s3tc.ctex -> .astc.ctex is not enough. Godot's
+    ResourceFormatImporter only uses a path.<feature>= line when
+    OS.has_feature(feature) is true; iOS has "etc2", not "s3tc" or
+    "bptc", so every VRAM texture resolved to an empty path and
+    failed instantly, while lossless (plain path=) textures loaded.
+    The mobile variant key is path.etc2 even when the payload file
+    is .astc.ctex. A plain path= fallback after it covers platforms
+    with neither feature (first matching line wins)."""
+    txt = txt.replace('.s3tc.ctex', '.astc.ctex').replace(
+        '.bptc.ctex', '.astc.ctex')
+    out = []
+    for line in txt.split('\n'):
+        key = next((k for k in ('path.s3tc=', 'path.bptc=')
+                    if line.startswith(k)), None)
+        if key and '.astc.ctex' in line:
+            value = line[len(key):]
+            out.append('path.etc2=' + value)
+            out.append('path=' + value)
+        elif '"s3tc_bptc"' in line:
+            out.append(line.replace('"s3tc_bptc"', '"etc2_astc"'))
+        else:
+            out.append(line)
+    return '\n'.join(out)
 
 # ---------------- project.binary (ECFG) ----------------
 def _variant(v):
@@ -451,6 +490,30 @@ def update_config_only():
           f"bus_layout={cfg['audio_bus_layout']}, entries={len(entries)}, "
           f"pck_bytes={size}")
 
+def update_import_only():
+    """Incrementally fix .import remaps in the already-converted
+    local game.pck (no texture reconversion). The shell also fixes
+    this at runtime via an overlay pack, so a phone holding the old
+    pack does not need a 726MB re-copy; this keeps the local pack
+    correct for any future copy."""
+    pck_path = os.path.join(OUTDIR, "game.pck")
+    entries = parse_standalone_pck(open(pck_path, 'rb').read())
+    fixed = 0
+    out_entries = []
+    for path, blob in entries:
+        if path.endswith('.import'):
+            txt = blob.decode('utf-8', 'replace')
+            new = fix_import_text(txt)
+            if new != txt:
+                fixed += 1
+                blob = new.encode()
+        out_entries.append((path, blob))
+    tmp = pck_path + ".tmp"
+    size = write_pck(tmp, out_entries)
+    os.replace(tmp, pck_path)
+    print(f"import remaps fixed={fixed} entries={len(out_entries)} "
+          f"pck_bytes={size}")
+
 SCRIPT_PATCHES = {
     # Godot 4.3: @export Node vars illegal in Resource-derived class
     # (was tolerated in 4.1). Plain vars stay settable by resource loader.
@@ -486,9 +549,8 @@ def main():
         elif path == 'res://project.binary':
             entries.append((path, patch_project_binary(blob)))
         elif path.endswith('.import'):
-            txt = blob.decode('utf-8', 'replace')
-            txt = txt.replace('.s3tc.ctex', '.astc.ctex').replace('.bptc.ctex', '.astc.ctex')
-            entries.append((path, txt.encode()))
+            entries.append((path, fix_import_text(
+                blob.decode('utf-8', 'replace')).encode()))
         elif path in SCRIPT_PATCHES:
             entries.append((path, patch_script(path, blob)))
         else:
@@ -539,5 +601,7 @@ def main():
 if __name__ == '__main__':
     if '--update-config-only' in sys.argv:
         update_config_only()
+    elif '--update-import-only' in sys.argv:
+        update_import_only()
     else:
         main()
