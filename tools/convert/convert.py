@@ -294,13 +294,15 @@ def patch_project_binary(blob):
                 e[1] = _variant(v); return
         entries.append([k, _variant(v)])
     setk("application/config/features", ["4.3", "Mobile"])
-    # Original design resolution 960x540; keep letterboxes it centered
-    # on 19.5:9. expand (v8) exposed transition-mask edge + offset
-    # touch coordinates; 956x440 squeezed UI (v7).
+    # Original design resolution 960x540; expand fills 19.5:9
+    # fullscreen (v10, user rejected v9 letterbox). The v8 strip was
+    # the fixed-size viewblocker mask, stretched full-rect at runtime
+    # by TouchOverlay; tap offset was stale hover raycast, patched
+    # in InteractionManager below.
     setk("display/window/size/viewport_width", 960)
     setk("display/window/size/viewport_height", 540)
     setk("display/window/stretch/mode", "canvas_items")
-    setk("display/window/stretch/aspect", "keep")
+    setk("display/window/stretch/aspect", "expand")
     # 3=Playback; default Ambient is silenced by the iOS silent switch.
     setk("audio/general/ios/session_category", 3)
     setk("display/window/handheld/orientation", 4)  # landscape
@@ -527,19 +529,57 @@ def update_import_only():
             if new != txt:
                 fixed += 1
                 blob = new.encode()
+        elif path in SCRIPT_PATCHES:
+            blob = patch_script(path, blob)
         out_entries.append((path, blob))
+    aliases = ctex_alias_entries(out_entries)
+    out_entries.extend(aliases)
+    print(f"ctex aliases added={len(aliases)}")
     tmp = pck_path + ".tmp"
     size = write_pck(tmp, out_entries)
     os.replace(tmp, pck_path)
     print(f"import remaps fixed={fixed} entries={len(out_entries)} "
           f"pck_bytes={size}")
 
+_RAYCAST_REFRESH = (
+    "\t\tmouseRay.mouse = event.position\n"
+    "\t\tmouseRay.get_selection()\n"
+    "\t\tCheckPickupLerp()\n"
+    "\t\tCheckInteractionBranch()\n"
+    "\t\tMainInteractionEvent()")
 SCRIPT_PATCHES = {
     # Godot 4.3: @export Node vars illegal in Resource-derived class
     # (was tolerated in 4.1). Plain vars stay settable by resource loader.
     "res://multiplayer/scripts/user scripts/MP_ItemResource_User.gd":
         [(r"@export var (\w+ : Node)", r"var \1")],
+    # Touch tap has no hover: raycast updates in _process, click in
+    # _input used the previous hover branch (tap X, tap Enter -> X
+    # again). Refresh raycast at click position first. The shell
+    # overlay applies the same patch to already-copied packs.
+    "res://scripts/InteractionManager.gd":
+        [(r"\t\tMainInteractionEvent\(\)", _RAYCAST_REFRESH)],
+    "res://multiplayer/scripts/user scripts/MP_InteractionManager.gd":
+        [(r"\t\tMainInteractionEvent\(\)", _RAYCAST_REFRESH)],
 }
+def ctex_alias_entries(entries):
+    """Binary scenes can reference a .s3tc.ctex path directly (health
+    symbols: defib charge png), bypassing .import remaps; renaming
+    to .astc.ctex broke it (empty texture, white blocks on device).
+    Alias the ASTC payload under the old name for such refs."""
+    by_path = dict(entries)
+    refs = set()
+    for path, blob in entries:
+        if path.startswith('res://.godot/exported/') and \
+                path.endswith(('.scn', '.res')):
+            refs.update(m.decode() for m in re.findall(
+                rb"res://[^\x00]{1,200}?\.(?:s3tc|bptc)\.ctex", blob))
+    out = []
+    for ref in sorted(refs):
+        astc = ref.replace('.s3tc.ctex', '.astc.ctex').replace(
+            '.bptc.ctex', '.astc.ctex')
+        if ref not in by_path and astc in by_path:
+            out.append((ref, by_path[astc]))
+    return out
 def patch_script(path, blob):
     for pat, rep in SCRIPT_PATCHES.get(path, []):
         blob = re.sub(pat, rep, blob.decode()).encode()
@@ -604,6 +644,9 @@ def main():
     for name in ("steam_stub.gd", "touch_overlay.gd"):
         entries.append((f"res://_shell/{name}",
                         open(os.path.join(assets, name), 'rb').read()))
+    aliases = ctex_alias_entries(entries)
+    entries.extend(aliases)
+    print(f"ctex aliases added={len(aliases)}", flush=True)
     proj_blob = next(b for p, b in entries if p == 'res://project.binary')
     entries.append(('res://_shell/project_config.json',
                     build_project_config(proj_blob,

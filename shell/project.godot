@@ -18,14 +18,16 @@ GlobalSteam="*res://global_steam_placeholder.gd"
 
 [display]
 # Game design resolution is 960x540 (original project.binary).
-# 956x440 (2026-12-25 v7) squeezed/clipped the 540-tall UI: language
-# list off-center, taps missed. keep letterboxes 16:9 centered on
-# 19.5:9: expand (v8) exposed the transition mask's right edge and
-# offset touch raycasts vs visuals; keep makes UI/touch/mask align.
+# 956x440 (v7) squeezed the 540-tall UI; keep letterbox (v9) was
+# rejected by the user: not fullscreen. expand (v10) fills 19.5:9;
+# the v8 right-edge strip was the fixed-size 982x556 viewblocker
+# mask (TouchOverlay now stretches it + post-processing quads to
+# full rect) and tap offset was stale hover raycast (overlay-patched
+# InteractionManager refreshes raycast at click position).
 window/size/viewport_width=960
 window/size/viewport_height=540
 window/stretch/mode="canvas_items"
-window/stretch/aspect="keep"
+window/stretch/aspect="expand"
 window/handheld/orientation=4
 
 [audio]

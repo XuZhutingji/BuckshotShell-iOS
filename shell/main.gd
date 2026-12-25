@@ -1767,7 +1767,7 @@ func _load_pack(pck_path: String) -> void:
 # (path.etc2= plus a plain path= fallback), and mount it with
 # replace_files=true so it shadows the pack's .import files.
 # Cached in user:// keyed by game.pck size+mtime.
-const IMPORT_FIX_VERSION := 1
+const IMPORT_FIX_VERSION := 2
 const IMPORT_FIX_PCK := "user://import_fix.pck"
 const IMPORT_FIX_META := "user://import_fix.meta"
 
@@ -1813,6 +1813,12 @@ func _apply_import_fix(pck_path: String) -> void:
 				entries.append([res_path, fixed.to_utf8_buffer()])
 	_log("纹理标记修复：扫描 .import %d 个，修正 %d 个" % [
 		scanned, entries.size()])
+	# v10: two more overlay fixes for the already-copied pack.
+	var script_patches := _overlay_script_patches(entries)
+	var aliases := _overlay_ctex_aliases(entries)
+	_log("覆盖层脚本修正 %d 个，ctex别名 %d 个" % [script_patches, aliases])
+	print("S9_OVERLAY script_patches=%d ctex_aliases=%d" % [
+		script_patches, aliases])
 	if entries.is_empty():
 		print("S6_IMPORT_FIX none scanned=%d" % scanned)
 		return
@@ -1853,6 +1859,108 @@ func _fix_import_text(text: String) -> String:
 		else:
 			out.append(line)
 	return "\n".join(out) if changed else ""
+
+
+func _overlay_script_patches(entries: Array) -> int:
+	# Touch tap has no hover: MouseRaycast updates in _process, but
+	# InteractionManager._input clicks with the PREVIOUS hover branch
+	# (device v9: tap X, tap Enter -> another X, tap again -> Enter).
+	# Refresh the raycast at the click position before interacting.
+	# Desktop mouse is unaffected (hover already there). Patches the
+	# pack's plaintext scripts via overlay; converter does the same
+	# for future packs.
+	var refresh := "\t\tmouseRay.mouse = event.position\n" \
+			+ "\t\tmouseRay.get_selection()\n" \
+			+ "\t\tCheckPickupLerp()\n" \
+			+ "\t\tCheckInteractionBranch()\n"
+	var patches := {
+		"res://scripts/InteractionManager.gd":
+			"\t\tMainInteractionEvent()",
+		"res://multiplayer/scripts/user scripts/MP_InteractionManager.gd":
+			"\t\tMainInteractionEvent()",
+	}
+	var count := 0
+	for path in patches:
+		if not FileAccess.file_exists(path):
+			continue
+		var text := FileAccess.get_file_as_string(path)
+		if "mouseRay.mouse = event.position" in text:
+			continue
+		var target: String = patches[path]
+		if target in text:
+			text = text.replace(target, refresh + target)
+			entries.append([path, text.to_utf8_buffer()])
+			count += 1
+	return count
+
+
+func _overlay_ctex_aliases(entries: Array) -> int:
+	# Binary scenes can reference a .s3tc.ctex path directly (health
+	# symbols: defib charge png), bypassing .import remaps; the
+	# converter renamed the file to .astc.ctex, so the texture loads
+	# empty and symbols render as white blocks (device v9). Scan
+	# exported .scn/.res for such refs and alias the ASTC payload
+	# under the old name in the overlay.
+	var refs := {}
+	var stack: Array[String] = ["res://.godot/exported"]
+	while not stack.is_empty():
+		var dir_path: String = stack.pop_back()
+		var da := DirAccess.open(dir_path)
+		if da == null:
+			continue
+		da.include_hidden = true
+		da.include_navigational = false
+		for sub in da.get_directories():
+			stack.append(dir_path.path_join(sub))
+		for fname in da.get_files():
+			if not (fname.ends_with(".scn") or fname.ends_with(".res")):
+				continue
+			var blob := FileAccess.get_file_as_bytes(
+					dir_path.path_join(fname))
+			for suffix: String in [".s3tc.ctex", ".bptc.ctex"]:
+				var needle: PackedByteArray = suffix.to_utf8_buffer()
+				var from := 0
+				while true:
+					var at := _find_bytes(blob, needle, from)
+					if at < 0:
+						break
+					var start := at
+					while start > 0 and blob[start - 1] >= 32 \
+							and blob[start - 1] < 127:
+						start -= 1
+					var ref := blob.slice(start, at + needle.size()) \
+							.get_string_from_utf8()
+					if ref.begins_with("res://"):
+						refs[ref] = true
+					from = at + needle.size()
+	var count := 0
+	for ref in refs:
+		var astc: String = ref.replace(".s3tc.ctex", ".astc.ctex") \
+				.replace(".bptc.ctex", ".astc.ctex")
+		if FileAccess.file_exists(ref) \
+				or not FileAccess.file_exists(astc):
+			continue
+		entries.append([ref, FileAccess.get_file_as_bytes(astc)])
+		count += 1
+		_log("ctex别名 %s -> %s" % [ref, astc])
+	return count
+
+
+func _find_bytes(haystack: PackedByteArray, needle: PackedByteArray,
+		from: int) -> int:
+	var last := haystack.size() - needle.size()
+	var i := from
+	while i <= last:
+		if haystack[i] == needle[0]:
+			var match_all := true
+			for j in needle.size():
+				if haystack[i + j] != needle[j]:
+					match_all = false
+					break
+			if match_all:
+				return i
+		i += 1
+	return -1
 
 
 func _write_pck(out_path: String, entries: Array) -> bool:
@@ -2050,15 +2158,16 @@ func _audio_diagnostics() -> void:
 
 
 func _apply_stretch() -> void:
-	# Design resolution 960x540, keep = letterbox centered on 19.5:9.
-	# expand (v8) exposed the transition mask's right edge and offset
-	# touch raycasts from visuals; keep aligns UI, mask and touch 1:1
-	# (black bars absorb the extra width + Dynamic Island).
+	# Design resolution 960x540, expand = fullscreen on 19.5:9 (user
+	# rejected v9 letterbox). The v8 right-edge strip was the fixed
+	# 982x556 viewblocker mask; TouchOverlay stretches it and the
+	# post-processing quads to full rect per scene. Tap offset was
+	# stale hover raycast, fixed by the overlay script patch.
 	var win := get_window()
 	win.content_scale_size = Vector2i(960, 540)
 	win.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
-	win.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_KEEP
-	_log("显示 960x540 keep黑边居中 窗口=%s" % str(win.size))
+	win.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
+	_log("显示 960x540 expand全屏 窗口=%s" % str(win.size))
 	print("S7_STRETCH size=%s window=%s" % [
 			str(win.content_scale_size), str(win.size)])
 

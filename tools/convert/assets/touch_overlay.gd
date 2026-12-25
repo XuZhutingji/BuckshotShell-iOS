@@ -21,6 +21,13 @@ extends CanvasLayer
 ##   brightness down and saturation/contrast up once.
 ## - Frame-spike log: delta > 50ms appended to user://加载日志.txt
 ##   (throttled) so stutter reports come with evidence.
+## - Fullscreen expand (v10): the transition viewblocker (982x556)
+##   and post-processing quads (964x545) are fixed-size for 16:9;
+##   on 19.5:9 expand they left a right strip of the next scene /
+##   unprocessed image. Stretch them to full rect per scene.
+## - Shell colors (v10): live red / blank blue materials washed out
+##   under Mobile lighting; saturate + slight emission on just those
+##   two shared materials, global saturation stays as v9.
 
 var safe_left := 62.0
 var safe_right := 62.0
@@ -32,6 +39,8 @@ var _cached_scene: Node = null
 var _gi_cache: Array = []  # GeometryInstance3D, rebuilt per scene
 var _spike_cooldown := 0.0
 var _spike_count := 0
+var _shell_scan_cooldown := 0.0
+var _shell_mats_patched := {}  # material instance_id -> true
 
 
 func _ready() -> void:
@@ -74,6 +83,10 @@ func _process(delta: float) -> void:
 			f.seek_end()
 			f.store_line(line)
 			f.close()
+	_shell_scan_cooldown -= delta
+	if _shell_scan_cooldown <= 0.0:
+		_shell_scan_cooldown = 1.0
+		_patch_shell_colors()
 	_scan_cooldown -= delta
 	if _scan_cooldown > 0.0:
 		return
@@ -87,6 +100,7 @@ func _process(delta: float) -> void:
 		_hidden_by_us.clear()
 		_collect(scene)
 		_patch_environment(scene)
+		_patch_fullscreen_rects(scene)
 		print("S8_SCENE_CACHE scene=", scene.name, " gi=", _gi_cache.size())
 	_sync_transparency()
 
@@ -130,3 +144,54 @@ func _sync_transparency() -> void:
 			gi.visible = true
 			_hidden_by_us.erase(id)
 			print("SHELL_TRANSPARENCY_SHOW ", gi.get_path())
+
+
+func _patch_fullscreen_rects(node: Node) -> void:
+	if node is ColorRect:
+		var cr := node as ColorRect
+		var is_mask := cr.name in ["viewblocker", "viewblcoker"]
+		var is_post := cr.size.x > 900.0 and cr.size.y > 500.0 \
+				and "post processing" in str(cr.get_path())
+		if is_mask or is_post:
+			cr.set_anchors_preset(Control.PRESET_FULL_RECT)
+			var pad := 400.0 if is_mask else 0.0
+			cr.offset_left = -pad
+			cr.offset_top = -pad * 0.25
+			cr.offset_right = pad
+			cr.offset_bottom = pad * 0.25
+			print("S9_FULLRECT ", cr.get_path(), " mask=", is_mask)
+	for child in node.get_children():
+		_patch_fullscreen_rects(child)
+
+
+func _patch_shell_colors() -> void:
+	# Shells spawn during the scene, so rescan periodically; the two
+	# materials are shared resources, patch each once.
+	var scene := get_tree().current_scene
+	if scene == null:
+		return
+	var stack: Array = [scene]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		for c in n.get_children():
+			stack.append(c)
+		var scr: Script = n.get_script()
+		if scr == null or not scr.resource_path.ends_with("ShellBranch.gd"):
+			continue
+		_boost_shell_material(n.get("mat_live"), Color(1.0, 0.04, 0.07))
+		_boost_shell_material(n.get("mat_blank"), Color(0.04, 0.32, 1.0))
+
+
+func _boost_shell_material(m: Variant, color: Color) -> void:
+	if not (m is StandardMaterial3D):
+		return
+	var sm := m as StandardMaterial3D
+	var id := sm.get_instance_id()
+	if _shell_mats_patched.has(id):
+		return
+	_shell_mats_patched[id] = true
+	sm.albedo_color = color
+	sm.emission_enabled = true
+	sm.emission = color
+	sm.emission_energy_multiplier = 0.45
+	print("S9_SHELL_COLOR albedo=", color)

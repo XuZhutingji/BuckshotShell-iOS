@@ -54,6 +54,8 @@ if [ -f "$ROOT/game-source/converted/game.pck" ]; then
   grep -q "S7_STRETCH size=(960, 540)" "$ROOT/logs/run-real-game.log"
   grep -q "S8_COLOR_PATCH" "$ROOT/logs/run-real-game.log"
   grep -q "S8_SCENE_CACHE" "$ROOT/logs/run-real-game.log"
+  grep -qE "S9_OVERLAY script_patches=[0-9]+ ctex_aliases=[0-9]+" "$ROOT/logs/run-real-game.log"
+  grep -q "S9_FULLRECT" "$ROOT/logs/run-real-game.log"
   REAL_LOG=$(find "$REAL_HOME" -name "加载日志.txt" | head -1)
   test -n "$REAL_LOG" && grep -q "GlobalSteam：_ready 跑完" "$REAL_LOG" && echo "real load log OK: $REAL_LOG"
   ! grep -q "SCRIPT ERROR" "$ROOT/logs/run-real-game.log"
