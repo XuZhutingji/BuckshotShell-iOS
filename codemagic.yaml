@@ -30,6 +30,11 @@ workflows:
           unzip -q templates.tpz
           cp templates/* "$HOME/Library/Application Support/Godot/export_templates/4.3.stable/"
           ./Godot.app/Contents/MacOS/Godot --version
+      - name: Generate app icon (shell-drawn)
+        script: |
+          python3 -m pip install --quiet pillow || pip3 install --quiet pillow
+          python3 tools/make_icon.py
+          ls -la shell/icon-*.png
       - name: Export iOS Xcode project
         script: |
           mkdir -p build/ios
@@ -118,6 +123,11 @@ workflows:
             --export-pack "S0 Test PCK" "$PWD/build/test.pck" 2>&1 | tee sim-logs/export-test-pck.log
           ls -lh build/test.pck
           test -s build/test.pck
+      - name: Generate app icon (shell-drawn)
+        script: |
+          python3 -m pip install --quiet pillow || pip3 install --quiet pillow
+          python3 tools/make_icon.py
+          ls -la shell/icon-*.png
       - name: Prepare simulator shell copy and export Xcode project
         script: |
           set -euxo pipefail

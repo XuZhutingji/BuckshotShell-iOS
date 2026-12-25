@@ -77,6 +77,9 @@ var _touch_msec := -10000  # last ScreenTouch press (v15)
 var _select_branch_id := 0
 var _select_msec := 0
 var _exit_held := false
+var _menu_manager: Node = null  # v16 menu guard
+var _mouse_blocker: Control = null
+var _menu_guard_logged := false
 
 
 func _ready() -> void:
@@ -161,7 +164,25 @@ func _autosave(reason: String) -> void:
 	print("S14_AUTOSAVE ", reason, " ", saved, sizes)
 
 
+func _scene_name() -> String:
+	var sc := get_tree().current_scene
+	return sc.name if sc else ""
+
+
 func _input(event: InputEvent) -> void:
+	# v16: menu scene must never be intercepted. v15 device report:
+	# main menu buttons all dead. Suspects were the new touch-hover
+	# motion injection, two-finger exit action, and the intro
+	# mouse blocker. In menu: no hover injection, no two-finger
+	# actions; a tap during the splash just skips the intro
+	# (original: hold Esc), after intro taps go straight to buttons.
+	if _scene_name() == "menu":
+		if event is InputEventScreenTouch and event.pressed \
+				and is_instance_valid(_menu_manager) \
+				and bool(_menu_manager.get("viewing_intro")):
+			_menu_manager.call("SkipIntro")
+			print("S16_MENU_SKIP_INTRO")
+		return
 	if event is InputEventScreenTouch:
 		if event.pressed:
 			_touches[event.index] = event.position
@@ -208,6 +229,8 @@ func should_defer_touch_tap(branch: Variant) -> bool:
 	# tap on an item/shotgun selects it (description shows);
 	# tapping the same target again interacts. Desktop mouse
 	# (no recent ScreenTouch) is never deferred.
+	if _scene_name() == "menu":
+		return false
 	if branch == null or not is_instance_valid(branch):
 		return false
 	if Time.get_ticks_msec() - _touch_msec > 600:
@@ -279,6 +302,9 @@ func _process(delta: float) -> void:
 		_hidden_by_us.clear()
 		_special_gi.clear()
 		_viewblocker = null
+		_menu_manager = null
+		_mouse_blocker = null
+		_menu_guard_logged = false
 		# Keep _env/_env_last: re-collecting the same env must
 		# not re-transform already-calibrated values. A new
 		# scene's env is a different instance and replaces it.
@@ -296,11 +322,16 @@ func _process(delta: float) -> void:
 	# Re-assert fullscreen coverage every scan: animations/scripts
 	# must not be able to shrink a quad back under the viewport.
 	_assert_fullscreen_rects()
+	_menu_guard()
 	_assert_subtitle_center()
 	_sync_transparency(_gi_cache)
 
 
 func _collect(node: Node) -> void:
+	if node.name == "menu manager" and node.has_method("SkipIntro"):
+		_menu_manager = node
+	if node.name == "mouse blocker" and node is Control:
+		_mouse_blocker = node as Control
 	if node is WorldEnvironment:
 		var env := (node as WorldEnvironment).environment
 		if env and env.adjustment_enabled and env != _env:
@@ -351,6 +382,7 @@ func _assert_fullscreen_rects() -> void:
 					TextureRect.EXPAND_IGNORE_SIZE
 			(cr as TextureRect).stretch_mode = \
 					TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		cr.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		if not cr.top_level:
 			cr.top_level = true
 		# ratchet/death TextureRects inherit a ~0.5 parent scale;
@@ -370,6 +402,30 @@ func _assert_fullscreen_rects() -> void:
 	if not _rect_cache.is_empty():
 		print("S12_RECTS n=%d fails=%d vp=%s" % [
 				_rect_cache.size(), fails, str(vp)])
+
+
+func _menu_guard() -> void:
+	# v16: after intro, the authored mouse blocker must be hidden
+	# and menu buttons must accept input, whatever state the
+	# intro/controller filter logic left them in on device.
+	if _scene_name() != "menu" or not is_instance_valid(_menu_manager):
+		return
+	if bool(_menu_manager.get("viewing_intro")):
+		return
+	if is_instance_valid(_mouse_blocker) and _mouse_blocker.visible:
+		_mouse_blocker.visible = false
+		print("S16_MENU_GUARD blocker hidden")
+	var buttons: Array = _menu_manager.get("buttons")
+	for b in buttons:
+		if is_instance_valid(b) and b.has_method("SetFilter"):
+			b.call("SetFilter", "stop")
+	if not _menu_guard_logged:
+		_menu_guard_logged = true
+		_append_log("菜单守卫：blocker=%s buttons=%d" % [
+				str(_mouse_blocker.visible)
+				if is_instance_valid(_mouse_blocker) else "?",
+				buttons.size()])
+		print("S16_MENU_GUARD buttons=", buttons.size())
 
 
 func _calibrate_env() -> void:

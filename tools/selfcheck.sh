@@ -58,6 +58,7 @@ if [ -f "$ROOT/game-source/converted/game.pck" ]; then
   grep -q "S11_MASK_READY" "$ROOT/logs/run-real-game.log"
   grep -q "S11_UI_CENTER" "$ROOT/logs/run-real-game.log"
   grep -q "S15_ENV_CAL profile=menu" "$ROOT/logs/run-real-game.log"
+  grep -q "S16_MENU_GUARD" "$ROOT/logs/run-real-game.log"
   grep -q "S11_SCENE menu" "$ROOT/logs/run-real-game.log"
   REAL_LOG=$(find "$REAL_HOME" -name "加载日志.txt" | head -1)
   test -n "$REAL_LOG" && grep -q "GlobalSteam：_ready 跑完" "$REAL_LOG" && echo "real load log OK: $REAL_LOG"

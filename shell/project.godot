@@ -8,7 +8,7 @@ config/name="BuckshotShell"
 config/description="S0 shell that loads an external PCK from user:// (Documents on iOS)."
 run/main_scene="res://main.tscn"
 config/features=PackedStringArray("4.3", "Mobile")
-config/icon="res://icon.svg"
+config/icon="res://icon-1024.png"
 
 [autoload]
 Steam="*res://steam_stub.gd"
