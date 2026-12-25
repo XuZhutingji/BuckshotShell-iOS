@@ -1767,7 +1767,7 @@ func _load_pack(pck_path: String) -> void:
 # (path.etc2= plus a plain path= fallback), and mount it with
 # replace_files=true so it shadows the pack's .import files.
 # Cached in user:// keyed by game.pck size+mtime.
-const IMPORT_FIX_VERSION := 2
+const IMPORT_FIX_VERSION := 3
 const IMPORT_FIX_PCK := "user://import_fix.pck"
 const IMPORT_FIX_META := "user://import_fix.meta"
 
@@ -1880,6 +1880,31 @@ func _overlay_script_patches(entries: Array) -> int:
 			"\t\tMainInteractionEvent()",
 	}
 	var count := 0
+	# v11: death flow scene changes unload-first via TouchOverlay
+	# (main->death->main double-load jetsam crash on device).
+	var scene_patches := {
+		"res://scripts/DeathManager.gd": [
+			'get_tree().change_scene_to_file("res://scenes/death.tscn")',
+			'get_tree().change_scene_to_file("res://scenes/heaven.tscn")'],
+		"res://scripts/TempDeathScreen.gd": [
+			'get_tree().change_scene_to_file("res://scenes/main.tscn")'],
+		"res://scripts/HeavenManager.gd": [
+			'get_tree().change_scene_to_file("res://scenes/death.tscn")'],
+	}
+	for path in scene_patches:
+		if not FileAccess.file_exists(path):
+			continue
+		var stext := FileAccess.get_file_as_string(path)
+		var schanged := false
+		for call in scene_patches[path]:
+			if call in stext:
+				var target: String = call.get_slice('"', 1)
+				stext = stext.replace(call,
+						'TouchOverlay.change_scene_deferred("%s")' % target)
+				schanged = true
+		if schanged:
+			entries.append([path, stext.to_utf8_buffer()])
+			count += 1
 	for path in patches:
 		if not FileAccess.file_exists(path):
 			continue

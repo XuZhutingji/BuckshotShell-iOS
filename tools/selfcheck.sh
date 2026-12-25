@@ -43,7 +43,7 @@ if [ -f "$ROOT/game-source/converted/game.pck" ]; then
   echo "=== run 4: real converted pack (local only, if present) ==="
   REAL_HOME="$ROOT/build/selfcheck-home-real"
   rm -rf "$REAL_HOME"; mkdir -p "$REAL_HOME"
-  timeout 60 env HOME="$REAL_HOME" "$GODOT" --headless --path "$ROOT/shell" -- --pck="$ROOT/game-source/converted/game.pck" 2>&1 | tee "$ROOT/logs/run-real-game.log" || true
+  timeout 60 env HOME="$REAL_HOME" "$GODOT" --headless --resolution 1170x540 --path "$ROOT/shell" -- --pck="$ROOT/game-source/converted/game.pck" 2>&1 | tee "$ROOT/logs/run-real-game.log" || true
   grep -q "S3_PROJECT_CONFIG_APPLIED" "$ROOT/logs/run-real-game.log"
   grep -q "user entered scene: menu" "$ROOT/logs/run-real-game.log"
   grep -q "S5_LOG.*线程加载完成" "$ROOT/logs/run-real-game.log"
@@ -52,13 +52,24 @@ if [ -f "$ROOT/game-source/converted/game.pck" ]; then
   grep -qE "S7_TRANSLATIONS loaded=17 total=17" "$ROOT/logs/run-real-game.log"
   grep -q "S7_AUDIO buses=5 session=3" "$ROOT/logs/run-real-game.log"
   grep -q "S7_STRETCH size=(960, 540)" "$ROOT/logs/run-real-game.log"
-  grep -q "S8_COLOR_PATCH" "$ROOT/logs/run-real-game.log"
-  grep -q "S8_SCENE_CACHE" "$ROOT/logs/run-real-game.log"
+    grep -q "S8_SCENE_CACHE" "$ROOT/logs/run-real-game.log"
   grep -qE "S9_OVERLAY script_patches=[0-9]+ ctex_aliases=[0-9]+" "$ROOT/logs/run-real-game.log"
   grep -q "S9_FULLRECT" "$ROOT/logs/run-real-game.log"
+  grep -q "S11_MASK_READY" "$ROOT/logs/run-real-game.log"
+  grep -q "S11_UI_CENTER" "$ROOT/logs/run-real-game.log"
+  grep -q "S11_COLOR_PATCH" "$ROOT/logs/run-real-game.log"
+  grep -q "S11_SCENE menu" "$ROOT/logs/run-real-game.log"
   REAL_LOG=$(find "$REAL_HOME" -name "加载日志.txt" | head -1)
   test -n "$REAL_LOG" && grep -q "GlobalSteam：_ready 跑完" "$REAL_LOG" && echo "real load log OK: $REAL_LOG"
   ! grep -q "SCRIPT ERROR" "$ROOT/logs/run-real-game.log"
   ! grep -q "out of bounds (buses" "$ROOT/logs/run-real-game.log"
+  echo "=== run 5: S11 probe (centering/mask/color/blood/shooting text) ==="
+  timeout 90 env HOME="$REAL_HOME" "$GODOT" --headless --path "$ROOT/shell" res://probe_s11.tscn -- "$ROOT/game-source/converted/game.pck" assert 2>&1 | tee "$ROOT/logs/run-s11-probe.log"
+  grep -q "S11_PROBE_DONE fails=0" "$ROOT/logs/run-s11-probe.log"
+  echo "=== run 6: S11 death flow (unload-first death->main) ==="
+  timeout 45 env HOME="$REAL_HOME" "$GODOT" --headless --path "$ROOT/shell" res://probe_s11.tscn -- "$ROOT/game-source/converted/game.pck" death > "$ROOT/logs/run-s11-death.log" 2>&1 || true
+  grep -q "S11_CHANGE_SCENE res://scenes/death.tscn" "$ROOT/logs/run-s11-death.log"
+  grep -q "changing scene to: main" "$ROOT/logs/run-s11-death.log"
+  grep -q "S11_CHANGE_SCENE_DONE err=0" "$ROOT/logs/run-s11-death.log"
 fi
 echo "S0_SELFCHECK_PASS"

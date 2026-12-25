@@ -560,6 +560,19 @@ SCRIPT_PATCHES = {
         [(r"\t\tMainInteractionEvent\(\)", _RAYCAST_REFRESH)],
     "res://multiplayer/scripts/user scripts/MP_InteractionManager.gd":
         [(r"\t\tMainInteractionEvent\(\)", _RAYCAST_REFRESH)],
+    # v11 death-flow: unload-first scene change (jetsam guard);
+    # shell overlay applies the same to already-copied packs.
+    "res://scripts/DeathManager.gd": [
+        (r'get_tree\(\)\.change_scene_to_file\("res://scenes/death\.tscn"\)',
+         'TouchOverlay.change_scene_deferred("res://scenes/death.tscn")'),
+        (r'get_tree\(\)\.change_scene_to_file\("res://scenes/heaven\.tscn"\)',
+         'TouchOverlay.change_scene_deferred("res://scenes/heaven.tscn")')],
+    "res://scripts/TempDeathScreen.gd": [
+        (r'get_tree\(\)\.change_scene_to_file\("res://scenes/main\.tscn"\)',
+         'TouchOverlay.change_scene_deferred("res://scenes/main.tscn")')],
+    "res://scripts/HeavenManager.gd": [
+        (r'get_tree\(\)\.change_scene_to_file\("res://scenes/death\.tscn"\)',
+         'TouchOverlay.change_scene_deferred("res://scenes/death.tscn")')],
 }
 def ctex_alias_entries(entries):
     """Binary scenes can reference a .s3tc.ctex path directly (health

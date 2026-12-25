@@ -41,10 +41,25 @@ var _spike_cooldown := 0.0
 var _spike_count := 0
 var _shell_scan_cooldown := 0.0
 var _shell_mats_patched := {}  # material instance_id -> true
+var _mask: ColorRect = null  # own fullscreen transition mask (v11)
+var _viewblocker: ColorRect = null
+var _envs: Array = []
+var _last_scene_name := ""
+var _special_gi: Array = []  # blood plane + shooting text
 
 
 func _ready() -> void:
 	layer = 128
+	# v11: own fullscreen mask mirroring the game's viewblocker.
+	# Stretching the game's fixed 982x556 rect (v10) still left a
+	# right strip on device; a mask in this CanvasLayer always
+	# covers the whole viewport whatever the game rect does.
+	_mask = ColorRect.new()
+	_mask.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_mask.color = Color(0, 0, 0, 0)
+	_mask.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_mask)
+	print("S11_MASK_READY")
 	var area := DisplayServer.get_display_safe_area()
 	var win := DisplayServer.window_get_size()
 	if win.x > 0 and area.size.x > 0:
@@ -83,6 +98,18 @@ func _process(delta: float) -> void:
 			f.seek_end()
 			f.store_line(line)
 			f.close()
+	if _mask and is_instance_valid(_viewblocker):
+		_mask.color = _viewblocker.color if _viewblocker.visible \
+				else Color(0, 0, 0, 0)
+	elif _mask:
+		_mask.color = Color(0, 0, 0, 0)
+	for env in _envs:
+		if is_instance_valid(env) and env.adjustment_enabled:
+			# Revival/adrenaline animations drive brightness to
+			# 5.44/3.49 and settle at 1.49 (device: overexposed
+			# after death). Clamp continuously, not once.
+			env.adjustment_brightness = minf(env.adjustment_brightness, 1.0)
+	_sync_transparency()
 	_shell_scan_cooldown -= delta
 	if _shell_scan_cooldown <= 0.0:
 		_shell_scan_cooldown = 1.0
@@ -98,11 +125,18 @@ func _process(delta: float) -> void:
 		_cached_scene = scene
 		_gi_cache.clear()
 		_hidden_by_us.clear()
+		_envs.clear()
+		_special_gi.clear()
+		_viewblocker = null
 		_collect(scene)
 		_patch_environment(scene)
 		_patch_fullscreen_rects(scene)
+		_center_dialogue_ui(scene)
 		print("S8_SCENE_CACHE scene=", scene.name, " gi=", _gi_cache.size())
-	_sync_transparency()
+		if scene.name != _last_scene_name:
+			_last_scene_name = scene.name
+			_append_log("场景切换 -> " + scene.name)
+			print("S11_SCENE ", scene.name)
 
 
 func _collect(node: Node) -> void:
@@ -115,15 +149,20 @@ func _collect(node: Node) -> void:
 func _patch_environment(node: Node) -> void:
 	if node is WorldEnvironment:
 		var env := (node as WorldEnvironment).environment
+		if env:
+			_envs.append(env)
 		if env and env.adjustment_enabled:
 			var before := "bright=%.2f contrast=%.2f sat=%.2f" % [
 					env.adjustment_brightness, env.adjustment_contrast,
 					env.adjustment_saturation]
-			env.adjustment_brightness = minf(env.adjustment_brightness, 1.12)
-			env.adjustment_contrast = maxf(env.adjustment_contrast, 1.02)
+			# v11 toward original: dark, low saturation (user
+			# reference). v9/v10 sat x2.2 + bright 1.12 looked
+			# yellow/overexposed on device.
+			env.adjustment_brightness = minf(env.adjustment_brightness, 0.98)
+			env.adjustment_contrast = clampf(env.adjustment_contrast, 0.95, 1.08)
 			env.adjustment_saturation = clampf(
-					env.adjustment_saturation * 2.2, 0.55, 0.85)
-			print("S8_COLOR_PATCH ", before, " -> bright=%.2f contrast=%.2f sat=%.2f"
+					env.adjustment_saturation * 1.7, 0.42, 0.62)
+			print("S11_COLOR_PATCH ", before, " -> bright=%.2f contrast=%.2f sat=%.2f"
 					% [env.adjustment_brightness, env.adjustment_contrast,
 					env.adjustment_saturation])
 	for child in node.get_children():
@@ -131,7 +170,16 @@ func _patch_environment(node: Node) -> void:
 
 
 func _sync_transparency() -> void:
-	for gi in _gi_cache:
+	# Blood splatter + shooting-decision text must react within a
+	# frame (fade-out/show animations are short); they may also
+	# appear after the per-scene cache was built, so track them
+	# by name and refresh the refs when missing.
+	if _special_gi.is_empty() and _cached_scene:
+		for nm in ["blood splatter plane", "text you", "text dealer"]:
+			var found := _cached_scene.find_child(nm, true, false)
+			if found is GeometryInstance3D:
+				_special_gi.append(found)
+	for gi in _special_gi + _gi_cache:
 		if not is_instance_valid(gi):
 			continue
 		var id: int = gi.get_instance_id()
@@ -152,6 +200,8 @@ func _patch_fullscreen_rects(node: Node) -> void:
 		var is_mask := cr.name in ["viewblocker", "viewblcoker"]
 		var is_post := cr.size.x > 900.0 and cr.size.y > 500.0 \
 				and "post processing" in str(cr.get_path())
+		if is_mask:
+			_viewblocker = cr
 		if is_mask or is_post:
 			cr.set_anchors_preset(Control.PRESET_FULL_RECT)
 			var pad := 400.0 if is_mask else 0.0
@@ -178,8 +228,8 @@ func _patch_shell_colors() -> void:
 		var scr: Script = n.get_script()
 		if scr == null or not scr.resource_path.ends_with("ShellBranch.gd"):
 			continue
-		_boost_shell_material(n.get("mat_live"), Color(1.0, 0.04, 0.07))
-		_boost_shell_material(n.get("mat_blank"), Color(0.04, 0.32, 1.0))
+		_boost_shell_material(n.get("mat_live"), Color(0.62, 0.10, 0.12))
+		_boost_shell_material(n.get("mat_blank"), Color(0.20, 0.32, 0.52))
 
 
 func _boost_shell_material(m: Variant, color: Color) -> void:
@@ -193,5 +243,53 @@ func _boost_shell_material(m: Variant, color: Color) -> void:
 	sm.albedo_color = color
 	sm.emission_enabled = true
 	sm.emission = color
-	sm.emission_energy_multiplier = 0.45
+	sm.emission_energy_multiplier = 0.18
 	print("S9_SHELL_COLOR albedo=", color)
+
+func _center_dialogue_ui(scene: Node) -> void:
+	# Expand widens content past the 960 design width; the game's
+	# dialogue UI is left-anchored at 960, so menu/dialogue sat
+	# left-of-center on device (v10). Shift its direct Control
+	# children (except the viewblocker parent, covered by _mask)
+	# right by half the extra width.
+	var vp := get_viewport().get_visible_rect().size
+	var dx := (vp.x - 960.0) * 0.5
+	if dx <= 1.0:
+		print("S11_UI_CENTER dx=0 vp=", vp)
+		return
+	var stack: Array = [scene]
+	var shifted := 0
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		for c in n.get_children():
+			stack.append(c)
+		if n.name == "dialogue UI":
+			for child in n.get_children():
+				if child is Control and child.name != "viewblocker parent":
+					(child as Control).position.x += dx
+					shifted += 1
+	print("S11_UI_CENTER dx=%.1f vp=%s shifted=%d" % [dx, str(vp), shifted])
+
+
+func _append_log(line: String) -> void:
+	var f := FileAccess.open("user://加载日志.txt", FileAccess.READ_WRITE)
+	if f:
+		f.seek_end()
+		f.store_line(line)
+		f.close()
+
+
+func change_scene_deferred(path: String) -> void:
+	# v11 death-crash guard: change_scene_to_file loads the new
+	# scene before freeing the old; main->death->main (death
+	# _ready redirects instantly) peaks at two main scenes and
+	# jetsam-killed the app on device. Unload first, wait a
+	# frame for resources to release, then load.
+	_append_log("延迟切场景(先卸载) -> " + path)
+	print("S11_CHANGE_SCENE ", path)
+	get_tree().unload_current_scene()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var err := get_tree().change_scene_to_file(path)
+	_append_log("切场景结果 err=%d %s" % [err, path])
+	print("S11_CHANGE_SCENE_DONE err=", err, " ", path)
