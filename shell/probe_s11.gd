@@ -46,8 +46,7 @@ func _ready() -> void:
 	var main: Node = load("res://scenes/main.tscn").instantiate()
 	add_child(main)
 	await get_tree().create_timer(0.6).timeout
-	# v12: env must stay at authored original values (main
-	# 1.49/0.80/0.26); shell no longer compensates color.
+	# v17: authored env untouched (1.49/0.80/0.26).
 	var we := main.find_child("WorldEnvironment", true, false) \
 			as WorldEnvironment
 	if we and we.environment:

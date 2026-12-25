@@ -13,16 +13,11 @@ extends CanvasLayer
 ##   it when the animation brings transparency back down. Blood plane
 ##   + shooting text sync every frame; the rest every 0.25s (v12:
 ##   763-node per-frame scan in main was needless frame cost).
-## - Color calibration (v15, user reference screenshots): authored
-##   env was tuned for Forward+; on Mobile the table renders
-##   bright tan (device table mean ~180,158,130 vs original
-##   ~114,95,79, walls already match). Map authored brightness
-##   through 0.98+(b-1.49)*0.60 in main (revival/adrenaline
-##   curves keep their shape, no hard clamp), contrast
-##   0.80->0.72 base (bright table down, dark walls kept),
-##   saturation 0.26->0.32 (separation, not
-##   oversaturation). Menu milder: 1.22+(b-1.49)*0.70.
-##   Posterization/vignette stay authored.
+## - Color (v17): NO env/color calibration at all. Authored
+##   env values stay exactly as the original game ships them
+##   (main 1.49/0.80/0.26, menu authored); animations untouched.
+##   v15 mapping crushed post-shot frames to near-black on
+##   device and was fully removed per user: port = original.
 ## - Shooting text (v15): text you/dealer are Label3D authored
 ##   visible=false; "show text" only animates transparency
 ##   1->0, and only the using_gl branch sets visible=true, so
@@ -69,10 +64,11 @@ var _normal_fixed := {}  # texture path -> repaired ImageTexture
 var _normal_z_lut: Array = []
 var _subtitle_nodes: Array = []  # main dialogue children (v14)
 var _subtitle_dx := 0.0
-var _env: Environment = null  # calibrated per frame (v15)
+var _env: Environment = null  # authored baseline, v17 slight dim
 var _env_profile := ""  # "main" | "menu"
 var _collect_scene_name := ""
-var _env_last := Vector3(-999, -999, -999)  # last written b/c/s
+var _env_last := Vector3(-999, -999, -999)  # last seen b/c/s
+var _env_menu_logged := false
 var _touch_msec := -10000  # last ScreenTouch press (v15)
 var _select_branch_id := 0
 var _select_msec := 0
@@ -287,7 +283,6 @@ func _process(delta: float) -> void:
 		else:
 			_mask.color = Color(0, 0, 0, 0)
 	_sync_special()
-	_calibrate_env()
 	_scan_cooldown -= delta
 	if _scan_cooldown > 0.0:
 		return
@@ -305,9 +300,6 @@ func _process(delta: float) -> void:
 		_menu_manager = null
 		_mouse_blocker = null
 		_menu_guard_logged = false
-		# Keep _env/_env_last: re-collecting the same env must
-		# not re-transform already-calibrated values. A new
-		# scene's env is a different instance and replaces it.
 		_collect_scene_name = scene.name
 		_collect(scene)
 		_center_dialogue_ui(scene)
@@ -332,22 +324,6 @@ func _collect(node: Node) -> void:
 		_menu_manager = node
 	if node.name == "mouse blocker" and node is Control:
 		_mouse_blocker = node as Control
-	if node is WorldEnvironment:
-		var env := (node as WorldEnvironment).environment
-		if env and env.adjustment_enabled and env != _env:
-			_env = env
-			_env_last = Vector3(-999, -999, -999)
-			# main sat=0.26 / menu sat=0.36 authored. Profile
-			# sticks to this env instance (calibrated sat=0.33
-			# must not re-detect as menu on the next scan).
-			var epath := str(node.get_path())
-			_env_profile = "main" if "/main/" in epath \
-					else "menu" if "/menu/" in epath \
-					else _collect_scene_name \
-					if _collect_scene_name in ["main", "menu"] \
-					else ("main" if env.adjustment_saturation < 0.31
-					else "menu")
-			print("S15_ENV_PROFILE ", _env_profile)
 	if node is GeometryInstance3D:
 		_gi_cache.append(node)
 	if node is ColorRect:
@@ -426,28 +402,6 @@ func _menu_guard() -> void:
 				if is_instance_valid(_mouse_blocker) else "?",
 				buttons.size()])
 		print("S16_MENU_GUARD buttons=", buttons.size())
-
-
-func _calibrate_env() -> void:
-	if _env == null or not is_instance_valid(_env):
-		return
-	var cur := Vector3(_env.adjustment_brightness,
-			_env.adjustment_contrast, _env.adjustment_saturation)
-	if cur.is_equal_approx(_env_last):
-		return  # our own write; wait for animation/authored change
-	var out := cur
-	if _env_profile == "main":
-		out.x = clampf(0.98 + (cur.x - 1.49) * 0.60, 0.25, 4.0)
-		out.y = clampf(0.72 + (cur.y - 0.80) * 0.90, 0.5, 3.0)
-		out.z = 0.32
-	else:
-		out.x = clampf(1.22 + (cur.x - 1.49) * 0.70, 0.25, 4.0)
-	_env.adjustment_brightness = out.x
-	_env.adjustment_contrast = out.y
-	_env.adjustment_saturation = out.z
-	_env_last = out
-	print("S15_ENV_CAL profile=", _env_profile, " authored=", cur,
-			" calibrated=", out)
 
 
 func _log_env(node: Node) -> void:

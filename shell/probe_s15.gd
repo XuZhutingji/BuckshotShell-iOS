@@ -292,10 +292,6 @@ func _shot_variants() -> void:
 	# variant list: [label, bright, contrast, sat, exposure]
 	var variants := [
 		["authored", 1.49, 0.80, 0.26, 1.0],
-		["calibrated", 0.98, 0.72, 0.32, 1.0],
-		["calB", 0.95, 0.75, 0.33, 1.0],
-		["calC", 1.05, 0.70, 0.30, 1.0],
-		["calD", 0.90, 0.80, 0.33, 1.0],
 	]
 	var we := inst.find_child("WorldEnvironment", true, false) as WorldEnvironment
 	TouchOverlay.set_process(false)  # authored shot must stay authored
@@ -314,9 +310,9 @@ func _shot_variants() -> void:
 	TouchOverlay.set_process(true)
 	# shooting text + item description forced visible shot
 	if we and we.environment:
-		we.environment.adjustment_brightness = 0.98
-		we.environment.adjustment_contrast = 0.72
-		we.environment.adjustment_saturation = 0.32
+		we.environment.adjustment_brightness = 1.49
+		we.environment.adjustment_contrast = 0.80
+		we.environment.adjustment_saturation = 0.26
 	for nm in ["text you", "text dealer"]:
 		var f := inst.find_child(nm, true, false)
 		print("S15_TEXTNODE ", nm, " ", f,
@@ -374,10 +370,10 @@ func _assert_all() -> void:
 		if not ok:
 			fails += 1
 	if we and we.environment:
-		if absf(we.environment.adjustment_brightness - 0.98) > 0.03:
+		if absf(we.environment.adjustment_brightness - 1.49) > 0.03:
 			fails += 1
-			print("S15_FAIL env brightness not calibrated")
-		if absf(we.environment.adjustment_saturation - 0.32) > 0.01:
+			print("S15_FAIL env brightness not authored")
+		if absf(we.environment.adjustment_saturation - 0.26) > 0.01:
 			fails += 1
 			print("S15_FAIL env saturation")
 	# text visible sync: transparency 0 -> visible true via overlay

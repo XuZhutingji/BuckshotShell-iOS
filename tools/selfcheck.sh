@@ -57,7 +57,7 @@ if [ -f "$ROOT/game-source/converted/game.pck" ]; then
   grep -q "S12_RECTS n=[0-9]* fails=0" "$ROOT/logs/run-real-game.log"
   grep -q "S11_MASK_READY" "$ROOT/logs/run-real-game.log"
   grep -q "S11_UI_CENTER" "$ROOT/logs/run-real-game.log"
-  grep -q "S15_ENV_CAL profile=menu" "$ROOT/logs/run-real-game.log"
+  grep -q "S12_ENV_ORIGINAL" "$ROOT/logs/run-real-game.log"
   grep -q "S16_MENU_GUARD" "$ROOT/logs/run-real-game.log"
   grep -q "S11_SCENE menu" "$ROOT/logs/run-real-game.log"
   REAL_LOG=$(find "$REAL_HOME" -name "加载日志.txt" | head -1)
@@ -87,6 +87,6 @@ if [ -f "$ROOT/game-source/converted/game.pck" ]; then
   echo "=== run 9: S15 probe (color/text/description/touch-select) ==="
   timeout 120 env HOME="$REAL_HOME" "$GODOT" --headless --resolution 1170x540 --path "$ROOT/shell" res://probe_s15.tscn -- "$ROOT/game-source/converted/game.pck" assert 2>&1 | tee "$ROOT/logs/run-s15-probe.log"
   grep -q "S15_ASSERT_DONE fails=0" "$ROOT/logs/run-s15-probe.log"
-  grep -q "S15_ENV_CAL profile=main authored=(1.49, 0.8, 0.26) calibrated=(0.98, 0.72, 0.32)" "$ROOT/logs/run-s15-probe.log"
+  grep -q "S15_ASSERT_ENV bright=1.49 contrast=0.80 sat=0.26" "$ROOT/logs/run-s15-probe.log"
 fi
 echo "S0_SELFCHECK_PASS"

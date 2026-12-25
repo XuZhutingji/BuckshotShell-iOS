@@ -128,10 +128,10 @@ func _ready():
 		if not ok:
 			fails += 1
 	var env := ($WorldEnvironment as WorldEnvironment).environment
-	# v15 calibrated main profile 0.98/0.72/0.32
-	var env_ok := absf(env.adjustment_brightness - 0.98) < 0.03 \
-			and absf(env.adjustment_contrast - 0.72) < 0.01 \
-			and absf(env.adjustment_saturation - 0.32) < 0.01
+	# v17 authored env untouched 1.49/0.80/0.26
+	var env_ok := absf(env.adjustment_brightness - 1.49) < 0.03 \
+			and absf(env.adjustment_contrast - 0.80) < 0.01 \
+			and absf(env.adjustment_saturation - 0.26) < 0.01
 	print("S12_FAKE_ENV bright=%.2f contrast=%.2f sat=%.2f ok=%s" % [
 			env.adjustment_brightness, env.adjustment_contrast,
 			env.adjustment_saturation, env_ok])
