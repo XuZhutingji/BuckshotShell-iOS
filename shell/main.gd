@@ -1768,7 +1768,7 @@ func _load_pack(pck_path: String) -> void:
 # (path.etc2= plus a plain path= fallback), and mount it with
 # replace_files=true so it shadows the pack's .import files.
 # Cached in user:// keyed by game.pck size+mtime.
-const IMPORT_FIX_VERSION := 4
+const IMPORT_FIX_VERSION := 5
 const IMPORT_FIX_PCK := "user://import_fix.pck"
 const IMPORT_FIX_META := "user://import_fix.meta"
 

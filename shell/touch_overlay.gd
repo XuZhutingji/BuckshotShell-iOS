@@ -54,6 +54,7 @@ var _last_scene_name := ""
 var _special_gi: Array = []  # blood plane + shooting text
 var _heartbeat_cooldown := 5.0
 var _changing_scene := false
+var _pending_scene := ""
 var _t0_msec := 0
 
 
@@ -169,6 +170,15 @@ func _collect(node: Node) -> void:
 			_rect_cache.append(cr)
 			if cr.name in ["viewblocker", "viewblcoker"]:
 				_viewblocker = cr
+	# v13: the menu splash "ratchet" TextureRect (968x544 opaque
+	# black + ring) is NOT a ColorRect, so v12 never stretched it:
+	# viewblocker fades out over ~2s while ratchet stays ~5s, and
+	# the expand strip right of 968 showed shells + CR logo on
+	# device. Same for the death-screen TextureRect (962 wide).
+	if node is TextureRect and node.name in ["ratchet", "TextureRect"]:
+		var parent := node.get_parent()
+		if node.name == "ratchet" or (parent and parent.name == "death screen"):
+			_rect_cache.append(node)
 	for child in node.get_children():
 		_collect(child)
 
@@ -179,8 +189,17 @@ func _assert_fullscreen_rects() -> void:
 	for cr in _rect_cache:
 		if not is_instance_valid(cr):
 			continue
+		if cr is TextureRect:
+			(cr as TextureRect).expand_mode = \
+					TextureRect.EXPAND_IGNORE_SIZE
+			(cr as TextureRect).stretch_mode = \
+					TextureRect.STRETCH_KEEP_ASPECT_COVERED
 		if not cr.top_level:
 			cr.top_level = true
+		# ratchet/death TextureRects inherit a ~0.5 parent scale;
+		# full-rect anchors alone left them at 598x280 (S13 probe).
+		cr.scale = Vector2.ONE
+		cr.rotation = 0.0
 		cr.set_anchors_preset(Control.PRESET_FULL_RECT)
 		cr.offset_left = -8.0
 		cr.offset_top = -8.0
@@ -283,20 +302,38 @@ func _append_log(line: String) -> void:
 
 func change_scene_deferred(path: String) -> void:
 	# Unload-first + threaded load for every scene change (v12).
-	# change_scene_to_file loads the new scene before freeing the
-	# old: menu->main and main->death->main peaked at two scenes
-	# and the app died on device (entry + true-death crashes).
-	# Synchronous load also blocks the main thread for the whole
-	# 138MB main scene; threaded load keeps frames (and the iOS
-	# watchdog) alive. Mask holds black across the gap.
+	# v13 reentrancy fix (device true-death crash, log 134.91s):
+	# death.tscn TempDeathScreen._ready IMMEDIATELY requests main.
+	# The old code set _changing_scene=false right after
+	# change_scene_to_packed (which only QUEUES the change), so
+	# the death _ready call ran unload_current_scene() synchronously
+	# INSIDE death's own _ready propagation and crashed before the
+	# "旧场景已卸载" log line. Now: requests queue while a change
+	# is in flight, unload always waits >=2 frames after the
+	# request (never inside _ready), and _changing_scene only
+	# clears after the new scene is current + settled.
 	if _changing_scene:
-		_append_log("切场景被忽略（已有切换进行中） -> " + path)
+		_pending_scene = path
+		_append_log("切场景排队 -> " + path)
+		print("S13_CHANGE_SCENE_QUEUED ", path)
 		return
 	_changing_scene = true
+	var target := path
+	while target != "":
+		await _change_scene_once(target)
+		target = _pending_scene
+		_pending_scene = ""
+	_changing_scene = false
+
+
+func _change_scene_once(path: String) -> void:
 	_append_log("延迟切场景(先卸载) -> %s %s" % [path, _mem_str()])
 	print("S11_CHANGE_SCENE ", path)
 	if _mask:
 		_mask.color = Color(0, 0, 0, 1)
+	# Never unload in the caller's stack (may be _ready).
+	await get_tree().process_frame
+	await get_tree().process_frame
 	_gi_cache.clear()
 	_rect_cache.clear()
 	_special_gi.clear()
@@ -329,4 +366,14 @@ func change_scene_deferred(path: String) -> void:
 		change_err = get_tree().change_scene_to_packed(scene)
 	_append_log("切场景结果 err=%d %s %s" % [change_err, path, _mem_str()])
 	print("S11_CHANGE_SCENE_DONE err=", change_err, " ", path)
-	_changing_scene = false
+	# change_scene_to_packed is deferred: wait until the new scene
+	# is actually current and its _ready has run (it may queue the
+	# next change, e.g. death -> main) before clearing the flag.
+	for i in 10:
+		await get_tree().process_frame
+		if get_tree().current_scene != null:
+			break
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var sc := get_tree().current_scene
+	_append_log("新场景就绪 %s %s" % [sc.name if sc else "?", _mem_str()])
