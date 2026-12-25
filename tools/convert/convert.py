@@ -7,7 +7,7 @@ converted game.pck for the Godot 4.3 iOS shell:
     NOTE: Godot 4.3 Image::Format only exposes ASTC 4x4 and 8x8
     (no 6x6), so: 4x4 for UI/text/small/normal-map textures,
     8x8 for large (>=1024px) non-UI albedo textures.
-  - project.binary patched: Mobile renderer, 956x440, touch emulation,
+  - project.binary patched: Mobile renderer, 960x540 expand, touch emulation,
     Steam stub + touch overlay autoloads injected (_shell/).
   - .import remaps updated .s3tc/.bptc -> .astc.
 Output stays under game-source/converted/. Never upload the output.
@@ -294,10 +294,15 @@ def patch_project_binary(blob):
                 e[1] = _variant(v); return
         entries.append([k, _variant(v)])
     setk("application/config/features", ["4.3", "Mobile"])
-    setk("display/window/size/viewport_width", 956)
-    setk("display/window/size/viewport_height", 440)
+    # Original design resolution 960x540; expand (not keep) fills the
+    # 19.5:9 phone screen, anchored UI stays centered. 956x440/keep
+    # clipped the UI on device (2026-12-25 v7).
+    setk("display/window/size/viewport_width", 960)
+    setk("display/window/size/viewport_height", 540)
     setk("display/window/stretch/mode", "canvas_items")
-    setk("display/window/stretch/aspect", "keep")
+    setk("display/window/stretch/aspect", "expand")
+    # 3=Playback; default Ambient is silenced by the iOS silent switch.
+    setk("audio/general/ios/session_category", 3)
     setk("display/window/handheld/orientation", 4)  # landscape
     setk("rendering/renderer/rendering_method", "mobile")
     setk("rendering/renderer/rendering_method.mobile", "mobile")
@@ -364,6 +369,13 @@ def _decode_variant(b, pos=0):
             name = b[pos:pos+ln].decode(); pos += ln + ((4 - ln % 4) % 4)
             props[name], pos = _decode_variant(b, pos)
         return ('Object', cls, props), pos
+    if t == 34:  # PackedStringArray
+        n = struct.unpack('<I', b[pos:pos+4])[0]; pos += 4
+        out = []
+        for _ in range(n):
+            ln = struct.unpack('<I', b[pos:pos+4])[0]; pos += 4
+            out.append(b[pos:pos+ln].decode()); pos += ln + ((4 - ln % 4) % 4)
+        return out, pos
     if t == 27:  # Dictionary
         n = struct.unpack('<I', b[pos:pos+4])[0]; pos += 4
         d = {}
@@ -435,8 +447,16 @@ def build_project_config(project_binary_blob, pack_paths):
         bus_layout, _ = _decode_variant(raw["audio/buses/default_bus_layout"])
     elif "res://default_bus_layout.tres.remap" in pack_paths:
         bus_layout = "res://default_bus_layout.tres"
+    # load_resource_pack does not register translations either: without
+    # these the language buttons set a locale with no strings loaded and
+    # the UI stays in English keys (device v7).
+    translations = []
+    if "internationalization/locale/translations" in raw:
+        translations, _ = _decode_variant(
+            raw["internationalization/locale/translations"])
     config = {
-        "version": 1,
+        "version": 2,
+        "translations": translations,
         "input_actions": actions,
         "audio_bus_layout": bus_layout,
         "settings": {

@@ -17,11 +17,21 @@ GlobalVariables="*res://global_variables_placeholder.gd"
 GlobalSteam="*res://global_steam_placeholder.gd"
 
 [display]
-window/size/viewport_width=956
-window/size/viewport_height=440
+# Game design resolution is 960x540 (original project.binary).
+# 956x440 (2026-12-25 v7) squeezed/clipped the 540-tall UI: language
+# list off-center, taps missed. expand widens 16:9 to the phone ratio,
+# anchored UI stays centered, 3D FOV widens.
+window/size/viewport_width=960
+window/size/viewport_height=540
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
 window/handheld/orientation=4
+
+[audio]
+
+; 3=Playback: Godot default Ambient is silenced by iOS silent switch
+; (device v7 no sound). Playback ignores the silent switch.
+general/ios/session_category=3
 
 [input_devices]
 pointing/emulate_touch_from_mouse=true
