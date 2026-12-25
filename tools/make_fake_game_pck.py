@@ -137,7 +137,15 @@ func _ready():
 	if not env_ok:
 		fails += 1
 	print("S12_FAKE_USING_GL ", GlobalVariables.using_gl)
-	print("S12_FAKE_ASSERT fails=%d" % fails)
+	var assert_line := "S12_FAKE_ASSERT fails=%d" % fails
+	print(assert_line)
+	# Mirror to load log: simulator workflow polls this file
+	# (oslog capture is unreliable/slow); append+flush per line.
+	var lf := FileAccess.open("user://加载日志.txt", FileAccess.READ_WRITE)
+	if lf:
+		lf.seek_end()
+		lf.store_line(assert_line)
+		lf.flush()
 	if "--s0-selftest" in OS.get_cmdline_user_args():
 		get_tree().quit(0 if settings_ok and AudioServer.bus_count == 5 \
 				and fails == 0 else 1)
