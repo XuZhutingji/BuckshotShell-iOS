@@ -138,10 +138,19 @@ def decode_bc(data, w, h, fmt):
         img = _bc_color_blocks(blocks[:, 8:], punch_alpha=False)
         img[:, :, :, 3] = _bc_alpha_block(blocks[:, :8])
     elif fmt == FMT_DXT_RA_AS_RG:
+        # DXT5 layout, NOT BC5: normal X in color block R, Y in
+        # alpha block (Godot "RA as RG"). v<=13 decoded both
+        # halves as alpha blocks -> G garbage (mean ~22), B=0,
+        # black blotchy lighting (shotgun worst). Rebuild Z.
         blocks = np.frombuffer(data[:bw*bh*16], np.uint8).reshape(-1, 16)
+        color = _bc_color_blocks(blocks[:, 8:], punch_alpha=False)
         img = np.zeros((len(blocks), 4, 4, 4), np.uint8)
-        img[:, :, :, 0] = _bc_alpha_block(blocks[:, :8])
-        img[:, :, :, 1] = _bc_alpha_block(blocks[:, 8:])
+        img[:, :, :, 0] = color[:, :, :, 0]
+        img[:, :, :, 1] = _bc_alpha_block(blocks[:, :8])
+        x = img[:, :, :, 0].astype(np.float32) / 255.0 * 2 - 1
+        y = img[:, :, :, 1].astype(np.float32) / 255.0 * 2 - 1
+        z = np.sqrt(np.clip(1.0 - x * x - y * y, 0.0, 1.0))
+        img[:, :, :, 2] = ((z * 0.5 + 0.5) * 255).astype(np.uint8)
         img[:, :, :, 3] = 255
     else:
         raise ValueError(f"unsupported fmt {fmt}")

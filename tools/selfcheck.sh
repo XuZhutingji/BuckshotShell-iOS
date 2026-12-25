@@ -75,5 +75,13 @@ if [ -f "$ROOT/game-source/converted/game.pck" ]; then
   timeout 90 env HOME="$REAL_HOME" "$GODOT" --headless --path "$ROOT/shell" res://probe_s12.tscn -- "$ROOT/game-source/converted/game.pck" assert 2>&1 | tee "$ROOT/logs/run-s12-probe.log"
   grep -q "S12_ASSERT_DONE fails=0" "$ROOT/logs/run-s12-probe.log"
   ! grep -q "S12_FAIL" "$ROOT/logs/run-s12-probe.log"
+  echo "=== run 8: S14 probe (subtitle/normal repair/save) ==="
+  timeout 120 env HOME="$REAL_HOME" "$GODOT" --headless --resolution 1170x540 --path "$ROOT/shell" res://probe_s14.tscn -- "$ROOT/game-source/converted/game.pck" assert 2>&1 | tee "$ROOT/logs/run-s14-probe.log"
+  grep -q "S14_ASSERT_DONE fails=0" "$ROOT/logs/run-s14-probe.log"
+  grep -q "S14_SUBTITLE .* center_x=585" "$ROOT/logs/run-s14-probe.log"
+  grep -q "S14_NORMAL_REPAIR fixed=" "$ROOT/logs/run-s14-probe.log"
+  grep -q "S14_PERF max_fps=60" "$ROOT/logs/run-s14-probe.log"
+  timeout 60 env HOME="$REAL_HOME" "$GODOT" --headless --path "$ROOT/shell" res://probe_s14.tscn -- "$ROOT/game-source/converted/game.pck" save 2>&1 | tee "$ROOT/logs/run-s14-save.log"
+  grep -q "S14_SAVE_DONE fails=0" "$ROOT/logs/run-s14-save.log"
 fi
 echo "S0_SELFCHECK_PASS"

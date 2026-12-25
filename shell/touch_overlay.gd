@@ -56,6 +56,11 @@ var _heartbeat_cooldown := 5.0
 var _changing_scene := false
 var _pending_scene := ""
 var _t0_msec := 0
+var _worst_delta := 0.0  # worst frame in heartbeat window (v14)
+var _normal_fixed := {}  # texture path -> repaired ImageTexture
+var _normal_z_lut: Array = []
+var _subtitle_nodes: Array = []  # main dialogue children (v14)
+var _subtitle_dx := 0.0
 
 
 func _ready() -> void:
@@ -64,6 +69,17 @@ func _ready() -> void:
 	# frame; default priority raced the fade and lagged a frame.
 	process_priority = 100
 	_t0_msec = Time.get_ticks_msec()
+	# v14 perf: cap at 60 (device ran 70-120fps at full 2868x1320
+	# and spiked on shoot/health events; uncapped 120Hz rendering
+	# burns thermal headroom). 3D renders at 0.66 scale (still
+	# ~1890px wide, above the 960 design width; posterized look
+	# hides bilinear upscale), UI stays native.
+	Engine.max_fps = 60
+	var vp_rid := get_viewport().get_viewport_rid()
+	RenderingServer.viewport_set_scaling_3d_mode(vp_rid,
+			RenderingServer.VIEWPORT_SCALING_3D_MODE_BILINEAR)
+	RenderingServer.viewport_set_scaling_3d_scale(vp_rid, 0.66)
+	print("S14_PERF max_fps=60 scaling_3d=0.66")
 	_mask = ColorRect.new()
 	_mask.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_mask.offset_left = -8.0
@@ -82,6 +98,51 @@ func _ready() -> void:
 		safe_bottom = float(win.y - (area.position.y + area.size.y))
 	print("SHELL_TOUCH_OVERLAY_READY safe=", safe_left, ",", safe_right,
 			",", safe_bottom)
+
+
+func _notification(what: int) -> void:
+	# v14 save guarantee: the game only SaveGame()s on death and
+	# SaveSettings()s leaving options screens, so killing the app
+	# mid-round lost progress since the last death. Flush both on
+	# background/focus-out (iOS may kill us right after).
+	if what == NOTIFICATION_APPLICATION_PAUSED \
+			or what == NOTIFICATION_APPLICATION_FOCUS_OUT \
+			or what == NOTIFICATION_WM_CLOSE_REQUEST:
+		_autosave("pause")
+
+
+func _autosave(reason: String) -> void:
+	var scene := get_tree().current_scene
+	if scene == null:
+		return
+	var saved: Array = []
+	# SaveFileManager only in main (roundManager valid there);
+	# in menu its roundManager is not the live one.
+	if scene.name == "main":
+		for n in scene.find_children("*", "Node", true, false):
+			if n.get_script() and str(n.get_script().resource_path) \
+					== "res://scripts/SaveFileManager.gd" \
+					and n.get("roundManager") != null:
+				n.call("SaveGame")
+				saved.append("main")
+				break
+	for n in scene.find_children("*", "Node", true, false):
+		if n.get_script() and str(n.get_script().resource_path) \
+				== "res://scripts/OptionsManager.gd" \
+				and n.has_method("SaveSettings"):
+			n.call("SaveSettings")
+			saved.append("options")
+			break
+	var sizes := ""
+	for p in ["user://buckshotroulette_main_12.shell",
+			"user://buckshotroulette_options_12.shell",
+			"user://buckshotroulette_playerstats.shell",
+			"user://buckshotroulette_pills.shell"]:
+		sizes += " %s=%d" % [p.get_file(),
+				FileAccess.get_file_as_bytes(p).size()
+				if FileAccess.file_exists(p) else -1]
+	_append_log("自动存档(%s) saved=%s%s" % [reason, str(saved), sizes])
+	print("S14_AUTOSAVE ", reason, " ", saved, sizes)
 
 
 func _input(event: InputEvent) -> void:
@@ -106,6 +167,8 @@ func _mem_str() -> String:
 
 
 func _process(delta: float) -> void:
+	if delta > _worst_delta:
+		_worst_delta = delta
 	_spike_cooldown -= delta
 	if delta > 0.05 and _spike_cooldown <= 0.0:
 		_spike_cooldown = 2.0
@@ -119,9 +182,11 @@ func _process(delta: float) -> void:
 	if _heartbeat_cooldown <= 0.0:
 		_heartbeat_cooldown = 5.0
 		var sc := get_tree().current_scene
-		_append_log("心跳 场景=%s %s fps=%d" % [
+		_append_log("心跳 场景=%s %s fps=%d min_fps=%d" % [
 				sc.name if sc else "?", _mem_str(),
-				Engine.get_frames_per_second()])
+				Engine.get_frames_per_second(),
+				int(1.0 / maxf(_worst_delta, 0.0001))])
+		_worst_delta = 0.0
 	if _mask and not _changing_scene:
 		if is_instance_valid(_viewblocker) and _viewblocker.visible:
 			var c: Color = _viewblocker.color * _viewblocker.modulate \
@@ -146,6 +211,7 @@ func _process(delta: float) -> void:
 		_viewblocker = null
 		_collect(scene)
 		_center_dialogue_ui(scene)
+		_repair_normal_textures(scene)
 		_log_env(scene)
 		print("S8_SCENE_CACHE scene=", scene.name, " gi=", _gi_cache.size(),
 				" rects=", _rect_cache.size())
@@ -156,6 +222,7 @@ func _process(delta: float) -> void:
 	# Re-assert fullscreen coverage every scan: animations/scripts
 	# must not be able to shrink a quad back under the viewport.
 	_assert_fullscreen_rects()
+	_assert_subtitle_center()
 	_sync_transparency(_gi_cache)
 
 
@@ -263,8 +330,15 @@ func _center_dialogue_ui(scene: Node) -> void:
 	# left-of-center on device (v10). Shift its direct Control
 	# children (except the viewblocker parent, covered by _mask)
 	# right by half the extra width. Meta guard: never shift twice.
+	# v14 subtitle: "main dialogue" itself is position-driven by
+	# the text shaker every frame (~0 + shake), so shifting it was
+	# overwritten and subtitles stayed left (center_x=480 at 1170
+	# viewport, S14 probe). Shift its Control CHILDREN (dialogue
+	# text + backdrop) instead and re-assert every scan.
 	var vp := get_viewport().get_visible_rect().size
 	var dx := (vp.x - 960.0) * 0.5
+	_subtitle_dx = dx
+	_subtitle_nodes.clear()
 	if dx <= 1.0:
 		print("S11_UI_CENTER dx=0 vp=", vp)
 		return
@@ -276,12 +350,117 @@ func _center_dialogue_ui(scene: Node) -> void:
 			stack.append(c)
 		if n.name == "dialogue UI":
 			for child in n.get_children():
-				if child is Control and child.name != "viewblocker parent" \
+				if child.name == "main dialogue":
+					for sub in child.get_children():
+						if sub is Control:
+							_subtitle_nodes.append(sub)
+							if not sub.has_meta("s14_base_x"):
+								sub.set_meta("s14_base_x",
+										(sub as Control).position.x)
+							(sub as Control).position.x = \
+									float(sub.get_meta("s14_base_x")) + dx
+							shifted += 1
+				elif child is Control and child.name != "viewblocker parent" \
 						and not child.has_meta("s12_centered"):
 					child.set_meta("s12_centered", true)
 					(child as Control).position.x += dx
 					shifted += 1
-	print("S11_UI_CENTER dx=%.1f vp=%s shifted=%d" % [dx, str(vp), shifted])
+	print("S11_UI_CENTER dx=%.1f vp=%s shifted=%d subtitle=%d"
+			% [dx, str(vp), shifted, _subtitle_nodes.size()])
+
+
+func _assert_subtitle_center() -> void:
+	for sub in _subtitle_nodes:
+		if is_instance_valid(sub) and sub.has_meta("s14_base_x"):
+			var want := float(sub.get_meta("s14_base_x")) + _subtitle_dx
+			if absf((sub as Control).position.x - want) > 0.5:
+				(sub as Control).position.x = want
+
+
+func _repair_normal_textures(scene: Node) -> void:
+	# v14 gun texture: converter decoded DXT_RA_AS_RG as BC5 (both
+	# halves as alpha blocks). RA_AS_RG is DXT5-layout: X in the
+	# color block's R, Y in the alpha block. The pack's ASTC
+	# normals therefore carry Y in R and garbage (mean ~22) in G,
+	# B=0 -> black blotchy lighting, worst on the shotgun.
+	# Converter fixed for future packs; for the already-copied
+	# pack, repair at runtime: X is lost, approximate X=128 (most
+	# authored normals are near-flat in X), Y=old R, Z rebuilt.
+	# Detect broken normals by B~0 + G mean far from 128.
+	var fixed := 0
+	var t0 := Time.get_ticks_msec()
+	for mi in scene.find_children("*", "MeshInstance3D", true, false):
+		var mesh := (mi as MeshInstance3D).mesh
+		if mesh == null:
+			continue
+		for si in mesh.get_surface_count():
+			var mat := (mi as MeshInstance3D) \
+					.get_surface_override_material(si)
+			if mat == null:
+				mat = mesh.surface_get_material(si)
+			if not (mat is BaseMaterial3D):
+				continue
+			var bm := mat as BaseMaterial3D
+			if not bm.normal_enabled or bm.normal_texture == null:
+				continue
+			var tp := bm.normal_texture.resource_path
+			if _normal_fixed.has(tp):
+				if bm.normal_texture != _normal_fixed[tp]:
+					bm.normal_texture = _normal_fixed[tp]
+				continue
+			var img := bm.normal_texture.get_image()
+			if img == null or img.get_width() == 0:
+				continue
+			if img.is_compressed():
+				img.decompress()
+			img.convert(Image.FORMAT_RGBA8)
+			var data := img.get_data()
+			if img.get_format() != Image.FORMAT_RGBA8 \
+					or data.size() < img.get_width() * img.get_height() * 4:
+				# ASTC decompress unavailable (headless dummy);
+				# skip safely, do not retry every scene.
+				_normal_fixed[tp] = bm.normal_texture
+				continue
+			var n := img.get_width() * img.get_height()
+			var sum_b := 0
+			var step := maxi(1, n / 4096)
+			var cnt := 0
+			for i in range(0, n, step):
+				sum_b += data[i * 4 + 2]
+				cnt += 1
+			# Authored normal B mean is ~200; broken pack B=0.
+			# (Garbage G mean can be ~103, near 128, so G is not
+			# a usable detector.)
+			if cnt == 0 or float(sum_b) / cnt > 8.0:
+				_normal_fixed[tp] = bm.normal_texture
+				continue
+			# LUT: old R (=Y) -> rebuilt Z byte; G = old R as-is.
+			if _normal_z_lut.is_empty():
+				for v in 256:
+					var y := float(v) / 255.0 * 2.0 - 1.0
+					_normal_z_lut.append(int(
+							(sqrt(maxf(0.0, 1.0 - y * y)) * 0.5 + 0.5)
+							* 255.0))
+			for i in n:
+				var old_r: int = data[i * 4]
+				data[i * 4] = 128
+				data[i * 4 + 1] = old_r
+				data[i * 4 + 2] = _normal_z_lut[old_r]
+				data[i * 4 + 3] = 255
+			var fixed_img := Image.create_from_data(img.get_width(),
+					img.get_height(), false,
+					Image.FORMAT_RGBA8, data.slice(0, n * 4))
+			fixed_img.generate_mipmaps()
+			var tex := ImageTexture.create_from_image(fixed_img)
+			tex.resource_path = tp
+			_normal_fixed[tp] = tex
+			bm.normal_texture = tex
+			fixed += 1
+	if fixed > 0:
+		print("S14_NORMAL_REPAIR fixed=%d ms=%d"
+				% [fixed, Time.get_ticks_msec() - t0])
+		_append_log("法线贴图修复 %d 张（%dms）"
+				% [fixed, Time.get_ticks_msec() - t0])
 
 
 func _append_log(line: String) -> void:
@@ -327,6 +506,8 @@ func change_scene_deferred(path: String) -> void:
 
 
 func _change_scene_once(path: String) -> void:
+	# No autosave here: Reset/new-game ClearSave()s then changes
+	# scene; re-saving would resurrect the cleared progress.
 	_append_log("延迟切场景(先卸载) -> %s %s" % [path, _mem_str()])
 	print("S11_CHANGE_SCENE ", path)
 	if _mask:
