@@ -11,7 +11,10 @@ config/features=PackedStringArray("4.3", "Mobile")
 config/icon="res://icon.svg"
 
 [autoload]
-SteamStub="*res://steam_stub.gd"
+Steam="*res://steam_stub.gd"
+TouchOverlay="*res://touch_overlay.gd"
+GlobalVariables="*res://global_variables_placeholder.gd"
+GlobalSteam="*res://global_steam_placeholder.gd"
 
 [display]
 window/size/viewport_width=956

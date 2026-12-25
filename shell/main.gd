@@ -10,11 +10,20 @@ extends Control
 ##   godot --path shell -- --pck=/abs/path/test.pck --s0-selftest
 
 const DEFAULT_PCK := "user://game.pck"
-# Entry scenes tried in order after mounting the pack. The S0 test pack
+# Converted real-game pack (see CONVERT-REPORT.md): load_resource_pack
+# does NOT apply the pack's project settings, so its autoloads must be
+# registered manually, in the pack's own autoload order, before the
+# main scene loads (GlobalSteam's _ready expects Steam to exist).
+const GAME_MAIN_SCENE := "res://scenes/menu.tscn"
+const GAME_AUTOLOADS: Array = [
+	["Steam", "res://_shell/steam_stub.gd"],
+	["TouchOverlay", "res://_shell/touch_overlay.gd"],
+	["GlobalVariables", "res://scripts/GlobalVariables.gd"],
+	["GlobalSteam", "res://scripts/Steam.gd"],
+]
+# Entry scenes tried in order for non-game packs. The S0 test pack
 # uses res://s0_test/test_main.tscn so it can never shadow the shell's
-# own res://main.tscn. A converted real game will need its own entry
-# handling in S3 (its project settings/autoloads are NOT applied by
-# load_resource_pack automatically).
+# own res://main.tscn.
 const ENTRY_CANDIDATES: Array[String] = [
 	"res://s0_test/test_main.tscn",
 	"res://game_main.tscn",
@@ -351,6 +360,12 @@ func _load_pack(pck_path: String) -> void:
 		if "--s0-selftest" in OS.get_cmdline_user_args():
 			get_tree().quit(1)
 		return
+	if ResourceLoader.exists(GAME_MAIN_SCENE):
+		print("S3_GAME_PACK_DETECTED main_scene=%s" % GAME_MAIN_SCENE)
+		# Deferred: during _ready the root is busy setting up children
+		# and add_child() on it fails.
+		_enter_game.call_deferred()
+		return
 	for entry in ENTRY_CANDIDATES:
 		if ResourceLoader.exists(entry):
 			print("S0_ENTRY_SCENE %s" % entry)
@@ -360,6 +375,49 @@ func _load_pack(pck_path: String) -> void:
 	_set_status("包已挂载，但没找到入口场景（试过：%s）。" % ", ".join(ENTRY_CANDIDATES))
 	if "--s0-selftest" in OS.get_cmdline_user_args():
 		get_tree().quit(1)
+
+
+func _enter_game() -> void:
+	if not _register_game_autoloads():
+		_set_status("游戏包 autoload 注册失败，详见日志。")
+		if "--s0-selftest" in OS.get_cmdline_user_args():
+			get_tree().quit(1)
+		return
+	print("S3_ENTRY_SCENE %s" % GAME_MAIN_SCENE)
+	get_tree().change_scene_to_file(GAME_MAIN_SCENE)
+
+
+func _register_game_autoloads() -> bool:
+	# The four names are declared as placeholder autoloads in the
+	# shell's project.godot: GDScript resolves autoload identifiers
+	# from that startup list only (runtime ProjectSettings entries and
+	# Engine.register_singleton() do NOT make pack scripts compile --
+	# verified with a fake pack, 2026-12-25). So swap each placeholder
+	# node's script for the pack's real one, in pack autoload order,
+	# and call _ready manually (set_script does not re-fire it).
+	var root := get_tree().root
+	for pair in GAME_AUTOLOADS:
+		var autoload_name: String = pair[0]
+		var path: String = pair[1]
+		var node := root.get_node_or_null(NodePath(autoload_name))
+		if node == null:
+			push_error("S3_AUTOLOAD_NO_PLACEHOLDER name=%s" % autoload_name)
+			print("S3_AUTOLOAD_NO_PLACEHOLDER name=%s" % autoload_name)
+			return false
+		if not ResourceLoader.exists(path):
+			push_error("S3_AUTOLOAD_MISSING name=%s path=%s" % [autoload_name, path])
+			print("S3_AUTOLOAD_MISSING name=%s path=%s" % [autoload_name, path])
+			return false
+		var script: Resource = load(path)
+		if not (script is GDScript):
+			push_error("S3_AUTOLOAD_BAD name=%s path=%s" % [autoload_name, path])
+			print("S3_AUTOLOAD_BAD name=%s path=%s" % [autoload_name, path])
+			return false
+		node.set_script(script)
+		print("S3_AUTOLOAD_REGISTERED name=%s path=%s" % [autoload_name, path])
+		if node.has_method("_ready"):
+			node.call("_ready")
+	return true
 
 
 func _show_import_help(pck_path: String) -> void:

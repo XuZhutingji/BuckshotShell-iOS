@@ -1,10 +1,7 @@
 extends Node
-## S0 placeholder only. S2 design: register an object named "Steam" via
-## Engine.register_singleton() BEFORE loading the game pack, exposing the
-## subset of GodotSteam API the game calls (achievements, lobby, P2P...)
-## as no-ops / local implementations. Not implemented yet; do not claim
-## Steam or multiplayer works.
-var is_stub := true
-
-func _ready() -> void:
-	print("S0_STEAM_STUB_READY (placeholder, no Steam, no multiplayer)")
+## Placeholder for the game pack's Steam autoload (the real stub ships
+## inside the converted pack at res://_shell/steam_stub.gd). Declared in
+## project.godot so GDScript can resolve the identifier in pack scripts
+## compiled after load_resource_pack(); main.gd swaps in the pack's
+## script before entering the game. No Steam, no multiplayer here.
+var is_shell_placeholder := true
