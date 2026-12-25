@@ -573,6 +573,25 @@ SCRIPT_PATCHES = {
     "res://scripts/HeavenManager.gd": [
         (r'get_tree\(\)\.change_scene_to_file\("res://scenes/death\.tscn"\)',
          'TouchOverlay.change_scene_deferred("res://scenes/death.tscn")')],
+    # v12: every SP scene change unload-first + threaded.
+    "res://scripts/MenuManager.gd": [
+        (r'get_tree\(\)\.change_scene_to_file\("res://scenes/main\.tscn"\)',
+         'TouchOverlay.change_scene_deferred("res://scenes/main.tscn")')],
+    "res://scripts/ResetManager.gd": [
+        (r'get_tree\(\)\.change_scene_to_file\("res://scenes/death\.tscn"\)',
+         'TouchOverlay.change_scene_deferred("res://scenes/death.tscn")')],
+    "res://scripts/GameOverManager.gd": [
+        (r'get_tree\(\)\.change_scene_to_file\("res://scenes/win\.tscn"\)',
+         'TouchOverlay.change_scene_deferred("res://scenes/win.tscn")')],
+    "res://scripts/EndingManager.gd": [
+        (r'get_tree\(\)\.change_scene_to_file\("res://scenes/menu\.tscn"\)',
+         'TouchOverlay.change_scene_deferred("res://scenes/menu.tscn")')],
+    "res://scripts/DonUnlockManager.gd": [
+        (r'get_tree\(\)\.change_scene_to_file\("res://scenes/menu\.tscn"\)',
+         'TouchOverlay.change_scene_deferred("res://scenes/menu.tscn")')],
+    "res://scripts/UserExit.gd": [
+        (r'get_tree\(\)\.change_scene_to_file\("res://scenes/menu\.tscn"\)',
+         'TouchOverlay.change_scene_deferred("res://scenes/menu.tscn")')],
 }
 def ctex_alias_entries(entries):
     """Binary scenes can reference a .s3tc.ctex path directly (health

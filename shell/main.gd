@@ -1642,6 +1642,7 @@ func _log(msg: String) -> void:
 		f = FileAccess.open(path, FileAccess.WRITE)
 	if f:
 		f.store_line(line)
+		f.flush()
 		f.close()
 
 
@@ -1767,7 +1768,7 @@ func _load_pack(pck_path: String) -> void:
 # (path.etc2= plus a plain path= fallback), and mount it with
 # replace_files=true so it shadows the pack's .import files.
 # Cached in user:// keyed by game.pck size+mtime.
-const IMPORT_FIX_VERSION := 3
+const IMPORT_FIX_VERSION := 4
 const IMPORT_FIX_PCK := "user://import_fix.pck"
 const IMPORT_FIX_META := "user://import_fix.meta"
 
@@ -1882,6 +1883,9 @@ func _overlay_script_patches(entries: Array) -> int:
 	var count := 0
 	# v11: death flow scene changes unload-first via TouchOverlay
 	# (main->death->main double-load jetsam crash on device).
+	# v12: EVERY single-player scene change unload-first +
+	# threaded (menu->main entry crash and true-death crash on
+	# device were synchronous double-scene loads).
 	var scene_patches := {
 		"res://scripts/DeathManager.gd": [
 			'get_tree().change_scene_to_file("res://scenes/death.tscn")',
@@ -1890,6 +1894,18 @@ func _overlay_script_patches(entries: Array) -> int:
 			'get_tree().change_scene_to_file("res://scenes/main.tscn")'],
 		"res://scripts/HeavenManager.gd": [
 			'get_tree().change_scene_to_file("res://scenes/death.tscn")'],
+		"res://scripts/MenuManager.gd": [
+			'get_tree().change_scene_to_file("res://scenes/main.tscn")'],
+		"res://scripts/ResetManager.gd": [
+			'get_tree().change_scene_to_file("res://scenes/death.tscn")'],
+		"res://scripts/GameOverManager.gd": [
+			'get_tree().change_scene_to_file("res://scenes/win.tscn")'],
+		"res://scripts/EndingManager.gd": [
+			'get_tree().change_scene_to_file("res://scenes/menu.tscn")'],
+		"res://scripts/DonUnlockManager.gd": [
+			'get_tree().change_scene_to_file("res://scenes/menu.tscn")'],
+		"res://scripts/UserExit.gd": [
+			'get_tree().change_scene_to_file("res://scenes/menu.tscn")'],
 	}
 	for path in scene_patches:
 		if not FileAccess.file_exists(path):
@@ -2368,12 +2384,14 @@ func _enter_game() -> void:
 			return
 		_step_done()
 	print("S3_ENTRY_SCENE %s" % GAME_MAIN_SCENE)
-	await _step("正在自检 ASTC 纹理格式")
-	_astc_selftest()
-	_step_done()
-	await _step("正在逐个检查菜单依赖")
-	await _probe_dependencies(GAME_MAIN_SCENE)
-	_step_done()
+	# v12: ASTC self-test + per-dependency probe removed from the
+	# entry path (diagnostics for the v6 import bug, long fixed);
+	# they held every menu dependency in memory and added entry
+	# load peak/time on device. Threaded load below names failures.
+	_log("环境 OS=%s 渲染方法=%s/%s 显卡=%s" % [OS.get_name(),
+			ProjectSettings.get_setting("rendering/renderer/rendering_method"),
+			ProjectSettings.get_setting("rendering/renderer/rendering_method.mobile"),
+			RenderingServer.get_video_adapter_name()])
 	await _step("正在加载游戏菜单（第一次会久一点）")
 	var scene := await _threaded_load_scene(GAME_MAIN_SCENE)
 	_step_done()

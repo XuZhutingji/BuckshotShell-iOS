@@ -46,13 +46,19 @@ func _ready() -> void:
 	var main: Node = load("res://scenes/main.tscn").instantiate()
 	add_child(main)
 	await get_tree().create_timer(0.6).timeout
-	for env in TouchOverlay.get("_envs"):
+	# v12: env must stay at authored original values (main
+	# 1.49/0.80/0.26); shell no longer compensates color.
+	var we := main.find_child("WorldEnvironment", true, false) \
+			as WorldEnvironment
+	if we and we.environment:
+		var env := we.environment
 		print("S11_ASSERT env bright=%.2f contrast=%.2f sat=%.2f" % [
 				env.adjustment_brightness, env.adjustment_contrast,
 				env.adjustment_saturation])
-		if env.adjustment_brightness > 1.0 or env.adjustment_saturation > 0.62:
+		if absf(env.adjustment_brightness - 1.49) > 0.01 \
+				or absf(env.adjustment_saturation - 0.26) > 0.01:
 			fails += 1
-			print("S11_FAIL color params")
+			print("S11_FAIL env not original")
 	var blood := main.find_child("blood splatter plane", true, false) \
 			as GeometryInstance3D
 	var text_you := main.find_child("text you", true, false) \

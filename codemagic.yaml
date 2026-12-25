@@ -250,6 +250,31 @@ workflows:
             exit 1
           fi
           grep -q "S0_TEST_SCENE_READY" sim-logs/s0-test-log.txt
+          # S12 fake-game probe (self-made pack, no game content):
+          # fullscreen post/viewblocker rect coverage at expand
+          # width, authored env untouched, GL adjustments on.
+          python3 tools/make_fake_game_pck.py build/fake-game.pck
+          cp build/fake-game.pck "$CONTAINER/Documents/game.pck"
+          xcrun simctl terminate "$UDID" "$BUNDLE_ID" || true
+          sleep 2
+          echo "== launch with fake game probe pack =="
+          xcrun simctl launch "$UDID" "$BUNDLE_ID" --rendering-method gl_compatibility --rendering-driver opengl3 --audio-driver Dummy | tee sim-logs/launch-fake-probe.log
+          sleep 8
+          xcrun simctl io "$UDID" screenshot simulator-screenshots/03-fake-probe.png
+          xcrun simctl spawn "$UDID" launchctl list > sim-logs/launchctl-after-fake-probe.log 2>&1 || true
+          if ! grep -q "$BUNDLE_ID" sim-logs/launchctl-after-fake-probe.log; then
+            echo "ERROR: app not running 8s after fake probe launch"
+            exit 1
+          fi
+          LOADLOG=$(find "$CONTAINER" -name "加载日志.txt" | head -1)
+          echo "load log: $LOADLOG"
+          test -n "$LOADLOG"
+          cp "$LOADLOG" sim-logs/load-log.txt
+          cat sim-logs/load-log.txt
+          xcrun simctl spawn "$UDID" log show --last 3m --predicate 'process == "BuckshotShell"' > sim-logs/app-oslog-fake-probe.log 2>&1 || true
+          grep -E "S12_FAKE|S12_RECTS" sim-logs/app-oslog-fake-probe.log || true
+          grep -q "S12_FAKE_ASSERT fails=0" sim-logs/app-oslog-fake-probe.log
+          test -s simulator-screenshots/03-fake-probe.png
           xcrun simctl spawn "$UDID" log show --last 3m --predicate 'process == "BuckshotShell"' > sim-logs/app-oslog.log 2>&1 || true
           grep -E "S0_|Godot Engine" sim-logs/app-oslog.log | head -50 || true
           ls -lh simulator-screenshots/

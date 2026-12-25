@@ -10,24 +10,32 @@ extends CanvasLayer
 ##   its "fade out" animation runs, but on device (Mobile renderer)
 ##   it rendered anyway as permanent pink splats (2026-12-25 v7).
 ##   Hide any GeometryInstance3D whose transparency is ~1 and restore
-##   it when the animation brings transparency back down. Fully
-##   transparent == invisible, so this cannot hide visible content.
-##   Node list is cached per scene (v8 full-tree recursion every 0.1s
-##   could spike frame time in the main scene).
-## - Color compensation: device v8 looked washed out (live/blank
-##   shells barely red/blue, health symbols white blocks). The game
-##   env uses adjustment brightness=1.49, saturation=0.26-0.36 tuned
-##   for Forward+; on Mobile it renders far paler. Per scene, pull
-##   brightness down and saturation/contrast up once.
-## - Frame-spike log: delta > 50ms appended to user://加载日志.txt
-##   (throttled) so stutter reports come with evidence.
-## - Fullscreen expand (v10): the transition viewblocker (982x556)
-##   and post-processing quads (964x545) are fixed-size for 16:9;
-##   on 19.5:9 expand they left a right strip of the next scene /
-##   unprocessed image. Stretch them to full rect per scene.
-## - Shell colors (v10): live red / blank blue materials washed out
-##   under Mobile lighting; saturate + slight emission on just those
-##   two shared materials, global saturation stays as v9.
+##   it when the animation brings transparency back down. Blood plane
+##   + shooting text sync every frame; the rest every 0.25s (v12:
+##   763-node per-frame scan in main was needless frame cost).
+## - Original look (v12): NO invented color compensation. v8-v11
+##   env brightness/saturation scaling + shell emission made the
+##   table tan/overbright vs the original dark green-grey. The
+##   authored env (main bright=1.49 contrast=0.80 sat=0.26, menu
+##   1.49/0.95/0.36, ACES) and shell materials stay untouched, and
+##   the revival brightness animation runs its authored curve
+##   (no hard clamp -> no unnatural exposure step). Post chain
+##   stays authored: posterization on, vignette overlay off
+##   (it is the game's GL-only substitute, PipelineManager
+##   enables it only when using_gl; Mobile keeps it off like
+##   the original Forward+ build).
+## - Fullscreen quads (v12): post-processing ColorRects are authored
+##   under a scaled BackBufferCopy (pos 482,270 scale 4.87,2.75);
+##   vignette/posterization global rect ends at x=1163.9, leaving a
+##   6-unit unprocessed strip at 1170 expand width, and v10's
+##   anchor patch never touched them (local size 239x236 < 900
+##   threshold). Every post/viewblocker ColorRect now goes
+##   top_level + full-rect with pad, re-asserted every scan, and
+##   coverage is asserted against the viewport in the log.
+## - Own fullscreen mask mirrors the game's viewblocker (color x
+##   modulate, process_priority after AnimationPlayers).
+## - Crash evidence: scene changes, memory heartbeat and frame
+##   spikes append to user://加载日志.txt with flush per line.
 
 var safe_left := 62.0
 var safe_right := 62.0
@@ -37,25 +45,30 @@ var _hidden_by_us := {}  # instance_id -> true
 var _scan_cooldown := 0.0
 var _cached_scene: Node = null
 var _gi_cache: Array = []  # GeometryInstance3D, rebuilt per scene
+var _rect_cache: Array = []  # fullscreen ColorRects, per scene
 var _spike_cooldown := 0.0
 var _spike_count := 0
-var _shell_scan_cooldown := 0.0
-var _shell_mats_patched := {}  # material instance_id -> true
-var _mask: ColorRect = null  # own fullscreen transition mask (v11)
+var _mask: ColorRect = null  # own fullscreen transition mask
 var _viewblocker: ColorRect = null
-var _envs: Array = []
 var _last_scene_name := ""
 var _special_gi: Array = []  # blood plane + shooting text
+var _heartbeat_cooldown := 5.0
+var _changing_scene := false
+var _t0_msec := 0
 
 
 func _ready() -> void:
 	layer = 128
-	# v11: own fullscreen mask mirroring the game's viewblocker.
-	# Stretching the game's fixed 982x556 rect (v10) still left a
-	# right strip on device; a mask in this CanvasLayer always
-	# covers the whole viewport whatever the game rect does.
+	# Mirror the viewblocker AFTER AnimationPlayers updated it this
+	# frame; default priority raced the fade and lagged a frame.
+	process_priority = 100
+	_t0_msec = Time.get_ticks_msec()
 	_mask = ColorRect.new()
 	_mask.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_mask.offset_left = -8.0
+	_mask.offset_top = -8.0
+	_mask.offset_right = 8.0
+	_mask.offset_bottom = 8.0
 	_mask.color = Color(0, 0, 0, 0)
 	_mask.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_mask)
@@ -83,37 +96,39 @@ func _input(event: InputEvent) -> void:
 			_touches.erase(event.index)
 
 
+func _mem_str() -> String:
+	return "static=%.0fMB tex=%.0fMB obj=%d" % [
+			Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0,
+			Performance.get_monitor(
+					Performance.RENDER_TEXTURE_MEM_USED) / 1048576.0,
+			int(Performance.get_monitor(Performance.OBJECT_COUNT))]
+
+
 func _process(delta: float) -> void:
 	_spike_cooldown -= delta
 	if delta > 0.05 and _spike_cooldown <= 0.0:
 		_spike_cooldown = 2.0
 		_spike_count += 1
 		var scene := get_tree().current_scene
-		var line := "帧卡顿 #%d %.0fms 场景=%s" % [_spike_count,
-				delta * 1000.0, scene.name if scene else "?"]
+		var line := "帧卡顿 #%d %.0fms 场景=%s %s" % [_spike_count,
+				delta * 1000.0, scene.name if scene else "?", _mem_str()]
 		print("S8_FRAME_SPIKE ", line)
-		var f := FileAccess.open("user://加载日志.txt",
-				FileAccess.READ_WRITE)
-		if f:
-			f.seek_end()
-			f.store_line(line)
-			f.close()
-	if _mask and is_instance_valid(_viewblocker):
-		_mask.color = _viewblocker.color if _viewblocker.visible \
-				else Color(0, 0, 0, 0)
-	elif _mask:
-		_mask.color = Color(0, 0, 0, 0)
-	for env in _envs:
-		if is_instance_valid(env) and env.adjustment_enabled:
-			# Revival/adrenaline animations drive brightness to
-			# 5.44/3.49 and settle at 1.49 (device: overexposed
-			# after death). Clamp continuously, not once.
-			env.adjustment_brightness = minf(env.adjustment_brightness, 1.0)
-	_sync_transparency()
-	_shell_scan_cooldown -= delta
-	if _shell_scan_cooldown <= 0.0:
-		_shell_scan_cooldown = 1.0
-		_patch_shell_colors()
+		_append_log(line)
+	_heartbeat_cooldown -= delta
+	if _heartbeat_cooldown <= 0.0:
+		_heartbeat_cooldown = 5.0
+		var sc := get_tree().current_scene
+		_append_log("心跳 场景=%s %s fps=%d" % [
+				sc.name if sc else "?", _mem_str(),
+				Engine.get_frames_per_second()])
+	if _mask and not _changing_scene:
+		if is_instance_valid(_viewblocker) and _viewblocker.visible:
+			var c: Color = _viewblocker.color * _viewblocker.modulate \
+					* _viewblocker.self_modulate
+			_mask.color = c
+		else:
+			_mask.color = Color(0, 0, 0, 0)
+	_sync_special()
 	_scan_cooldown -= delta
 	if _scan_cooldown > 0.0:
 		return
@@ -121,65 +136,94 @@ func _process(delta: float) -> void:
 	var scene := get_tree().current_scene
 	if scene == null:
 		return
-	if scene != _cached_scene:
+	if scene != _cached_scene or not is_instance_valid(_cached_scene):
 		_cached_scene = scene
 		_gi_cache.clear()
+		_rect_cache.clear()
 		_hidden_by_us.clear()
-		_envs.clear()
 		_special_gi.clear()
 		_viewblocker = null
 		_collect(scene)
-		_patch_environment(scene)
-		_patch_fullscreen_rects(scene)
 		_center_dialogue_ui(scene)
-		print("S8_SCENE_CACHE scene=", scene.name, " gi=", _gi_cache.size())
+		_log_env(scene)
+		print("S8_SCENE_CACHE scene=", scene.name, " gi=", _gi_cache.size(),
+				" rects=", _rect_cache.size())
 		if scene.name != _last_scene_name:
 			_last_scene_name = scene.name
-			_append_log("场景切换 -> " + scene.name)
+			_append_log("场景切换 -> %s %s" % [scene.name, _mem_str()])
 			print("S11_SCENE ", scene.name)
+	# Re-assert fullscreen coverage every scan: animations/scripts
+	# must not be able to shrink a quad back under the viewport.
+	_assert_fullscreen_rects()
+	_sync_transparency(_gi_cache)
 
 
 func _collect(node: Node) -> void:
 	if node is GeometryInstance3D:
 		_gi_cache.append(node)
+	if node is ColorRect:
+		var cr := node as ColorRect
+		var path := str(cr.get_path())
+		if cr.name in ["viewblocker", "viewblcoker"] \
+				or "post processing" in path:
+			_rect_cache.append(cr)
+			if cr.name in ["viewblocker", "viewblcoker"]:
+				_viewblocker = cr
 	for child in node.get_children():
 		_collect(child)
 
 
-func _patch_environment(node: Node) -> void:
+func _assert_fullscreen_rects() -> void:
+	var vp := get_viewport().get_visible_rect().size
+	var fails := 0
+	for cr in _rect_cache:
+		if not is_instance_valid(cr):
+			continue
+		if not cr.top_level:
+			cr.top_level = true
+		cr.set_anchors_preset(Control.PRESET_FULL_RECT)
+		cr.offset_left = -8.0
+		cr.offset_top = -8.0
+		cr.offset_right = 8.0
+		cr.offset_bottom = 8.0
+		var r: Rect2 = cr.get_global_rect()
+		if r.position.x > 0.5 or r.position.y > 0.5 \
+				or r.end.x < vp.x - 0.5 or r.end.y < vp.y - 0.5:
+			fails += 1
+			print("S12_RECT_FAIL ", cr.get_path(), " rect=", r, " vp=", vp)
+	if not _rect_cache.is_empty():
+		print("S12_RECTS n=%d fails=%d vp=%s" % [
+				_rect_cache.size(), fails, str(vp)])
+
+
+func _log_env(node: Node) -> void:
+	# Log authored env values only; never modify them (v12).
 	if node is WorldEnvironment:
 		var env := (node as WorldEnvironment).environment
 		if env:
-			_envs.append(env)
-		if env and env.adjustment_enabled:
-			var before := "bright=%.2f contrast=%.2f sat=%.2f" % [
-					env.adjustment_brightness, env.adjustment_contrast,
-					env.adjustment_saturation]
-			# v11 toward original: dark, low saturation (user
-			# reference). v9/v10 sat x2.2 + bright 1.12 looked
-			# yellow/overexposed on device.
-			env.adjustment_brightness = minf(env.adjustment_brightness, 0.98)
-			env.adjustment_contrast = clampf(env.adjustment_contrast, 0.95, 1.08)
-			env.adjustment_saturation = clampf(
-					env.adjustment_saturation * 1.7, 0.42, 0.62)
-			print("S11_COLOR_PATCH ", before, " -> bright=%.2f contrast=%.2f sat=%.2f"
+			print("S12_ENV_ORIGINAL bright=%.2f contrast=%.2f sat=%.2f tonemap=%d adj=%s"
 					% [env.adjustment_brightness, env.adjustment_contrast,
-					env.adjustment_saturation])
+					env.adjustment_saturation, env.tonemap_mode,
+					env.adjustment_enabled])
 	for child in node.get_children():
-		_patch_environment(child)
+		_log_env(child)
 
 
-func _sync_transparency() -> void:
+func _sync_special() -> void:
 	# Blood splatter + shooting-decision text must react within a
 	# frame (fade-out/show animations are short); they may also
 	# appear after the per-scene cache was built, so track them
 	# by name and refresh the refs when missing.
-	if _special_gi.is_empty() and _cached_scene:
+	if _special_gi.is_empty() and is_instance_valid(_cached_scene):
 		for nm in ["blood splatter plane", "text you", "text dealer"]:
 			var found := _cached_scene.find_child(nm, true, false)
 			if found is GeometryInstance3D:
 				_special_gi.append(found)
-	for gi in _special_gi + _gi_cache:
+	_sync_transparency(_special_gi)
+
+
+func _sync_transparency(list: Array) -> void:
+	for gi in list:
 		if not is_instance_valid(gi):
 			continue
 		var id: int = gi.get_instance_id()
@@ -194,64 +238,12 @@ func _sync_transparency() -> void:
 			print("SHELL_TRANSPARENCY_SHOW ", gi.get_path())
 
 
-func _patch_fullscreen_rects(node: Node) -> void:
-	if node is ColorRect:
-		var cr := node as ColorRect
-		var is_mask := cr.name in ["viewblocker", "viewblcoker"]
-		var is_post := cr.size.x > 900.0 and cr.size.y > 500.0 \
-				and "post processing" in str(cr.get_path())
-		if is_mask:
-			_viewblocker = cr
-		if is_mask or is_post:
-			cr.set_anchors_preset(Control.PRESET_FULL_RECT)
-			var pad := 400.0 if is_mask else 0.0
-			cr.offset_left = -pad
-			cr.offset_top = -pad * 0.25
-			cr.offset_right = pad
-			cr.offset_bottom = pad * 0.25
-			print("S9_FULLRECT ", cr.get_path(), " mask=", is_mask)
-	for child in node.get_children():
-		_patch_fullscreen_rects(child)
-
-
-func _patch_shell_colors() -> void:
-	# Shells spawn during the scene, so rescan periodically; the two
-	# materials are shared resources, patch each once.
-	var scene := get_tree().current_scene
-	if scene == null:
-		return
-	var stack: Array = [scene]
-	while not stack.is_empty():
-		var n: Node = stack.pop_back()
-		for c in n.get_children():
-			stack.append(c)
-		var scr: Script = n.get_script()
-		if scr == null or not scr.resource_path.ends_with("ShellBranch.gd"):
-			continue
-		_boost_shell_material(n.get("mat_live"), Color(0.62, 0.10, 0.12))
-		_boost_shell_material(n.get("mat_blank"), Color(0.20, 0.32, 0.52))
-
-
-func _boost_shell_material(m: Variant, color: Color) -> void:
-	if not (m is StandardMaterial3D):
-		return
-	var sm := m as StandardMaterial3D
-	var id := sm.get_instance_id()
-	if _shell_mats_patched.has(id):
-		return
-	_shell_mats_patched[id] = true
-	sm.albedo_color = color
-	sm.emission_enabled = true
-	sm.emission = color
-	sm.emission_energy_multiplier = 0.18
-	print("S9_SHELL_COLOR albedo=", color)
-
 func _center_dialogue_ui(scene: Node) -> void:
 	# Expand widens content past the 960 design width; the game's
 	# dialogue UI is left-anchored at 960, so menu/dialogue sat
 	# left-of-center on device (v10). Shift its direct Control
 	# children (except the viewblocker parent, covered by _mask)
-	# right by half the extra width.
+	# right by half the extra width. Meta guard: never shift twice.
 	var vp := get_viewport().get_visible_rect().size
 	var dx := (vp.x - 960.0) * 0.5
 	if dx <= 1.0:
@@ -265,31 +257,76 @@ func _center_dialogue_ui(scene: Node) -> void:
 			stack.append(c)
 		if n.name == "dialogue UI":
 			for child in n.get_children():
-				if child is Control and child.name != "viewblocker parent":
+				if child is Control and child.name != "viewblocker parent" \
+						and not child.has_meta("s12_centered"):
+					child.set_meta("s12_centered", true)
 					(child as Control).position.x += dx
 					shifted += 1
 	print("S11_UI_CENTER dx=%.1f vp=%s shifted=%d" % [dx, str(vp), shifted])
 
 
 func _append_log(line: String) -> void:
-	var f := FileAccess.open("user://加载日志.txt", FileAccess.READ_WRITE)
+	var path := "user://加载日志.txt"
+	var f: FileAccess
+	if FileAccess.file_exists(path):
+		f = FileAccess.open(path, FileAccess.READ_WRITE)
+		if f:
+			f.seek_end()
+	else:
+		f = FileAccess.open(path, FileAccess.WRITE)
 	if f:
-		f.seek_end()
-		f.store_line(line)
+		f.store_line("[%6.2fs] %s" % [
+				float(Time.get_ticks_msec() - _t0_msec) / 1000.0, line])
+		f.flush()
 		f.close()
 
 
 func change_scene_deferred(path: String) -> void:
-	# v11 death-crash guard: change_scene_to_file loads the new
-	# scene before freeing the old; main->death->main (death
-	# _ready redirects instantly) peaks at two main scenes and
-	# jetsam-killed the app on device. Unload first, wait a
-	# frame for resources to release, then load.
-	_append_log("延迟切场景(先卸载) -> " + path)
+	# Unload-first + threaded load for every scene change (v12).
+	# change_scene_to_file loads the new scene before freeing the
+	# old: menu->main and main->death->main peaked at two scenes
+	# and the app died on device (entry + true-death crashes).
+	# Synchronous load also blocks the main thread for the whole
+	# 138MB main scene; threaded load keeps frames (and the iOS
+	# watchdog) alive. Mask holds black across the gap.
+	if _changing_scene:
+		_append_log("切场景被忽略（已有切换进行中） -> " + path)
+		return
+	_changing_scene = true
+	_append_log("延迟切场景(先卸载) -> %s %s" % [path, _mem_str()])
 	print("S11_CHANGE_SCENE ", path)
+	if _mask:
+		_mask.color = Color(0, 0, 0, 1)
+	_gi_cache.clear()
+	_rect_cache.clear()
+	_special_gi.clear()
+	_viewblocker = null
+	_cached_scene = null
 	get_tree().unload_current_scene()
 	await get_tree().process_frame
 	await get_tree().process_frame
-	var err := get_tree().change_scene_to_file(path)
-	_append_log("切场景结果 err=%d %s" % [err, path])
-	print("S11_CHANGE_SCENE_DONE err=", err, " ", path)
+	_append_log("旧场景已卸载 %s" % _mem_str())
+	var err := ResourceLoader.load_threaded_request(path)
+	var scene: PackedScene = null
+	if err == OK:
+		while true:
+			var progress: Array = []
+			var status := ResourceLoader.load_threaded_get_status(
+					path, progress)
+			if status == ResourceLoader.THREAD_LOAD_LOADED:
+				scene = ResourceLoader.load_threaded_get(path) \
+						as PackedScene
+				break
+			if status != ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+				_append_log("线程加载失败 status=%d %s" % [status, path])
+				break
+			await get_tree().process_frame
+	if scene == null:
+		_append_log("改同步加载 " + path)
+		scene = load(path) as PackedScene
+	var change_err := ERR_CANT_CREATE
+	if scene:
+		change_err = get_tree().change_scene_to_packed(scene)
+	_append_log("切场景结果 err=%d %s %s" % [change_err, path, _mem_str()])
+	print("S11_CHANGE_SCENE_DONE err=", change_err, " ", path)
+	_changing_scene = false
