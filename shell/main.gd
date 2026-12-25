@@ -377,7 +377,72 @@ func _load_pack(pck_path: String) -> void:
 		get_tree().quit(1)
 
 
+func _apply_project_config() -> void:
+	# load_resource_pack() does not apply the pack's project settings:
+	# custom InputMap actions, the audio bus layout and first-run
+	# settings defaults must be applied by hand, before the pack's
+	# autoloads run (GlobalVariables._ready reads bus volumes, and
+	# OptionsManager indexes action events [0]/[1] at instantiation).
+	# The converter ships them as res://_shell/project_config.json.
+	var path := "res://_shell/project_config.json"
+	if not FileAccess.file_exists(path):
+		print("S3_PROJECT_CONFIG_MISSING path=%s" % path)
+		return
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
+	if not (parsed is Dictionary):
+		print("S3_PROJECT_CONFIG_BAD path=%s" % path)
+		return
+	var config: Dictionary = parsed
+	var actions: Dictionary = config.get("input_actions", {})
+	for action_name in actions:
+		var spec: Dictionary = actions[action_name]
+		if not InputMap.has_action(action_name):
+			InputMap.add_action(action_name)
+		InputMap.action_erase_events(action_name)
+		InputMap.action_set_deadzone(action_name,
+			float(spec.get("deadzone", 0.5)))
+		for event_str in spec.get("events", []):
+			var event: Variant = str_to_var(event_str)
+			if event is InputEvent:
+				InputMap.action_add_event(action_name, event)
+	var bus_layout_path: String = config.get("audio_bus_layout", "")
+	if bus_layout_path != "" and ResourceLoader.exists(bus_layout_path):
+		var layout: Resource = load(bus_layout_path)
+		if layout is AudioBusLayout:
+			AudioServer.set_bus_layout(layout)
+	var settings_state := "none"
+	var settings: Dictionary = config.get("settings", {})
+	var settings_path: String = settings.get("path", "")
+	if settings_path != "":
+		if FileAccess.file_exists(settings_path):
+			settings_state = "existing"
+		else:
+			# First run: seed the game's settings file with defaults
+			# so LoadSettings() never sees Nil values. Inputmap
+			# entries mirror OptionsManager: [0]=keyboard,
+			# [1]=controller, stored as var_to_str strings.
+			var data: Dictionary = settings.get("defaults", {}).duplicate()
+			var keyboard := {}
+			var controller := {}
+			for action_name in settings.get("inputmap_actions", []):
+				var events := InputMap.action_get_events(action_name)
+				if events.size() > 0:
+					keyboard[action_name] = var_to_str(events[0])
+				if events.size() > 1:
+					controller[action_name] = var_to_str(events[1])
+			data["setting_inputmap_keyboard"] = keyboard
+			data["setting_inputmap_controller"] = controller
+			var file := FileAccess.open(settings_path, FileAccess.WRITE)
+			if file:
+				file.store_var(data)
+				file.close()
+				settings_state = "seeded"
+	print("S3_PROJECT_CONFIG_APPLIED actions=%d buses=%d settings=%s" % [
+		actions.size(), AudioServer.bus_count, settings_state])
+
+
 func _enter_game() -> void:
+	_apply_project_config()
 	if not _register_game_autoloads():
 		_set_status("游戏包 autoload 注册失败，详见日志。")
 		if "--s0-selftest" in OS.get_cmdline_user_args():

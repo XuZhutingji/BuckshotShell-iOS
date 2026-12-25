@@ -19,4 +19,23 @@ echo "=== run 2: with test pack ==="
 grep -q "S0_LOAD_RESOURCE_PACK .* ok=true" "$ROOT/logs/run-with-pck.log"
 grep -q "S0_TEST_SCENE_READY" "$ROOT/logs/run-with-pck.log"
 grep -q "S0_BUTTON_COUNT=3" "$ROOT/logs/run-with-pck.log"
+echo "=== run 3: fake game pack (project config: input/buses/settings) ==="
+python3 "$ROOT/tools/make_fake_game_pck.py" "$ROOT/build/fake-game.pck"
+# Isolated HOME so first-run settings seeding is exercised every time.
+FAKE_HOME="$ROOT/build/selfcheck-home"
+rm -rf "$FAKE_HOME"; mkdir -p "$FAKE_HOME"
+HOME="$FAKE_HOME" "$GODOT" --headless --path "$ROOT/shell" -- --pck="$ROOT/build/fake-game.pck" --s0-selftest 2>&1 | tee "$ROOT/logs/run-fake-game.log"
+grep -q "S3_PROJECT_CONFIG_APPLIED actions=9 buses=5 settings=seeded" "$ROOT/logs/run-fake-game.log"
+grep -q "FAKE_MENU_READY buses=5 settings_ok=true" "$ROOT/logs/run-fake-game.log"
+! grep -q "SCRIPT ERROR" "$ROOT/logs/run-fake-game.log"
+if [ -f "$ROOT/game-source/converted/game.pck" ]; then
+  echo "=== run 4: real converted pack (local only, if present) ==="
+  REAL_HOME="$ROOT/build/selfcheck-home-real"
+  rm -rf "$REAL_HOME"; mkdir -p "$REAL_HOME"
+  timeout 60 env HOME="$REAL_HOME" "$GODOT" --headless --path "$ROOT/shell" -- --pck="$ROOT/game-source/converted/game.pck" 2>&1 | tee "$ROOT/logs/run-real-game.log" || true
+  grep -q "S3_PROJECT_CONFIG_APPLIED" "$ROOT/logs/run-real-game.log"
+  grep -q "user entered scene: menu" "$ROOT/logs/run-real-game.log"
+  ! grep -q "SCRIPT ERROR" "$ROOT/logs/run-real-game.log"
+  ! grep -q "out of bounds (buses" "$ROOT/logs/run-real-game.log"
+fi
 echo "S0_SELFCHECK_PASS"
