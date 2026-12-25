@@ -209,7 +209,7 @@ workflows:
           echo "== launch without game.pck =="
           xcrun simctl launch "$UDID" "$BUNDLE_ID" --rendering-method gl_compatibility --rendering-driver opengl3 --audio-driver Dummy | tee sim-logs/launch-no-pck.log
           sleep 8
-          xcrun simctl io "$UDID" screenshot simulator-screenshots/01-no-pack-import-help.png
+          xcrun simctl io "$UDID" screenshot simulator-screenshots/01-no-pack-builtin-test.png
           # A screenshot file alone proves nothing (it can be the home
           # screen after a crash). Capture diagnostics and require the
           # app process to still be alive.
@@ -253,7 +253,7 @@ workflows:
           xcrun simctl spawn "$UDID" log show --last 3m --predicate 'process == "BuckshotShell"' > sim-logs/app-oslog.log 2>&1 || true
           grep -E "S0_|Godot Engine" sim-logs/app-oslog.log | head -50 || true
           ls -lh simulator-screenshots/
-          test -s simulator-screenshots/01-no-pack-import-help.png
+          test -s simulator-screenshots/01-no-pack-builtin-test.png
           test -s simulator-screenshots/02-with-pack-loaded.png
     artifacts:
       - simulator-screenshots/*.png

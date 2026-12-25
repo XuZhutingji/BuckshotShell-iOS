@@ -1,8 +1,11 @@
 extends Control
-## S0 shell entry point.
+## S0 shell entry point (integrated test build).
 ## - If user://game.pck exists (iOS: app Documents folder), mount it with
 ##   ProjectSettings.load_resource_pack() and switch to its entry scene.
-## - Otherwise show Chinese import instructions inside the 956x440 safe area.
+##   External pack always takes priority.
+## - Otherwise go straight to the bundled self-made test scene, so the
+##   user can self-sign, install and immediately see a working screen
+##   without manually placing a game.pck.
 ## Test override: pass user args after `--`, e.g.
 ##   godot --path shell -- --pck=/abs/path/test.pck --s0-selftest
 
@@ -333,10 +336,10 @@ func _ready() -> void:
 	if FileAccess.file_exists(pck_path):
 		_load_pack(pck_path)
 	else:
-		_show_import_help(pck_path)
-		if "--s0-selftest" in args:
-			print("S0_NO_PCK_UI_READY")
-			get_tree().quit(0)
+		print("S0_NO_PCK_BUILTIN_TEST missing=%s" % pck_path)
+		# Deferred: _ready runs while the tree is still adding children.
+		get_tree().change_scene_to_file.call_deferred(
+			"res://builtin_test/test_main.tscn")
 
 
 func _load_pack(pck_path: String) -> void:
