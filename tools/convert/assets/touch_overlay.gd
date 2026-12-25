@@ -69,17 +69,17 @@ func _ready() -> void:
 	# frame; default priority raced the fade and lagged a frame.
 	process_priority = 100
 	_t0_msec = Time.get_ticks_msec()
-	# v14 perf: cap at 60 (device ran 70-120fps at full 2868x1320
-	# and spiked on shoot/health events; uncapped 120Hz rendering
-	# burns thermal headroom). 3D renders at 0.66 scale (still
-	# ~1890px wide, above the 960 design width; posterized look
-	# hides bilinear upscale), UI stays native.
-	Engine.max_fps = 60
+	# v14 perf (user correction): do NOT cap at 60 -- 60 is the
+	# floor to maintain, not a ceiling. Keep fps uncapped (120Hz
+	# panel) and protect the floor by cutting render cost: 3D at
+	# 0.66 scale (still ~1890px wide, above the 960 design width;
+	# posterized look hides bilinear upscale), UI stays native.
+	Engine.max_fps = 0
 	var vp_rid := get_viewport().get_viewport_rid()
 	RenderingServer.viewport_set_scaling_3d_mode(vp_rid,
 			RenderingServer.VIEWPORT_SCALING_3D_MODE_BILINEAR)
 	RenderingServer.viewport_set_scaling_3d_scale(vp_rid, 0.66)
-	print("S14_PERF max_fps=60 scaling_3d=0.66")
+	print("S14_PERF max_fps=0 scaling_3d=0.66")
 	_mask = ColorRect.new()
 	_mask.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_mask.offset_left = -8.0
