@@ -1768,7 +1768,7 @@ func _load_pack(pck_path: String) -> void:
 # (path.etc2= plus a plain path= fallback), and mount it with
 # replace_files=true so it shadows the pack's .import files.
 # Cached in user:// keyed by game.pck size+mtime.
-const IMPORT_FIX_VERSION := 5
+const IMPORT_FIX_VERSION := 6
 const IMPORT_FIX_PCK := "user://import_fix.pck"
 const IMPORT_FIX_META := "user://import_fix.meta"
 
@@ -1921,15 +1921,24 @@ func _overlay_script_patches(entries: Array) -> int:
 		if schanged:
 			entries.append([path, stext.to_utf8_buffer()])
 			count += 1
+	# v15: first touch tap on item/shotgun selects (description),
+	# second tap interacts. Defer check before MainInteractionEvent.
+	var defer := "\t\tif TouchOverlay.should_defer_touch_tap(activeInteractionBranch):\n" \
+			+ "\t\t\treturn\n"
 	for path in patches:
 		if not FileAccess.file_exists(path):
 			continue
 		var text := FileAccess.get_file_as_string(path)
-		if "mouseRay.mouse = event.position" in text:
-			continue
+		var changed := false
 		var target: String = patches[path]
-		if target in text:
+		if "mouseRay.mouse = event.position" not in text \
+				and target in text:
 			text = text.replace(target, refresh + target)
+			changed = true
+		if "should_defer_touch_tap" not in text and target in text:
+			text = text.replace(target, defer + target)
+			changed = true
+		if changed:
 			entries.append([path, text.to_utf8_buffer()])
 			count += 1
 	return count

@@ -114,9 +114,11 @@ func _assert_real() -> void:
 			print("S12_ASSERT_ENV ", sname, " bright=%.2f contrast=%.2f sat=%.2f"
 					% [env.adjustment_brightness, env.adjustment_contrast,
 					env.adjustment_saturation])
-			# Authored originals, untouched by shell.
-			var exp_sat := 0.36 if sname == "menu" else 0.26
-			if absf(env.adjustment_brightness - 1.49) > 0.01 \
+			# v15 calibrated to original reference tone:
+			# main 0.98/0.72/0.32, menu brightness 1.22.
+			var exp_bright := 1.22 if sname == "menu" else 0.98
+			var exp_sat := 0.36 if sname == "menu" else 0.32
+			if absf(env.adjustment_brightness - exp_bright) > 0.03 \
 					or absf(env.adjustment_saturation - exp_sat) > 0.01:
 				fails += 1
 				print("S12_FAIL env modified ", sname)

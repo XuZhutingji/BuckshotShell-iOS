@@ -13,17 +13,25 @@ extends CanvasLayer
 ##   it when the animation brings transparency back down. Blood plane
 ##   + shooting text sync every frame; the rest every 0.25s (v12:
 ##   763-node per-frame scan in main was needless frame cost).
-## - Original look (v12): NO invented color compensation. v8-v11
-##   env brightness/saturation scaling + shell emission made the
-##   table tan/overbright vs the original dark green-grey. The
-##   authored env (main bright=1.49 contrast=0.80 sat=0.26, menu
-##   1.49/0.95/0.36, ACES) and shell materials stay untouched, and
-##   the revival brightness animation runs its authored curve
-##   (no hard clamp -> no unnatural exposure step). Post chain
-##   stays authored: posterization on, vignette overlay off
-##   (it is the game's GL-only substitute, PipelineManager
-##   enables it only when using_gl; Mobile keeps it off like
-##   the original Forward+ build).
+## - Color calibration (v15, user reference screenshots): authored
+##   env was tuned for Forward+; on Mobile the table renders
+##   bright tan (device table mean ~180,158,130 vs original
+##   ~114,95,79, walls already match). Map authored brightness
+##   through 0.98+(b-1.49)*0.60 in main (revival/adrenaline
+##   curves keep their shape, no hard clamp), contrast
+##   0.80->0.72 base (bright table down, dark walls kept),
+##   saturation 0.26->0.32 (separation, not
+##   oversaturation). Menu milder: 1.22+(b-1.49)*0.70.
+##   Posterization/vignette stay authored.
+## - Shooting text (v15): text you/dealer are Label3D authored
+##   visible=false; "show text" only animates transparency
+##   1->0, and only the using_gl branch sets visible=true, so
+##   on Mobile they never appeared. Special sync now drives
+##   visible directly from transparency every frame.
+## - Touch hover (v15): first tap on item/shotgun only selects
+##   (hover lift + item description, centered), second tap on
+##   the same target interacts -- desktop hover equivalent.
+##   Two-finger hold = original hold-Esc-to-exit.
 ## - Fullscreen quads (v12): post-processing ColorRects are authored
 ##   under a scaled BackBufferCopy (pos 482,270 scale 4.87,2.75);
 ##   vignette/posterization global rect ends at x=1163.9, leaving a
@@ -61,6 +69,14 @@ var _normal_fixed := {}  # texture path -> repaired ImageTexture
 var _normal_z_lut: Array = []
 var _subtitle_nodes: Array = []  # main dialogue children (v14)
 var _subtitle_dx := 0.0
+var _env: Environment = null  # calibrated per frame (v15)
+var _env_profile := ""  # "main" | "menu"
+var _collect_scene_name := ""
+var _env_last := Vector3(-999, -999, -999)  # last written b/c/s
+var _touch_msec := -10000  # last ScreenTouch press (v15)
+var _select_branch_id := 0
+var _select_msec := 0
+var _exit_held := false
 
 
 func _ready() -> void:
@@ -149,13 +165,66 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventScreenTouch:
 		if event.pressed:
 			_touches[event.index] = event.position
+			_touch_msec = Time.get_ticks_msec()
+			_hover_at(event.position)
 			if _touches.size() == 2:
 				var ev := InputEventAction.new()
 				ev.action = "ui_cancel"
 				ev.pressed = true
 				Input.parse_input_event(ev)
+				# Original pause equivalent: hold Esc 2s -> exit to
+				# menu (UserExit). Two-finger hold drives it; the
+				# HOLD TO EXIT label shows while held.
+				if not _exit_held:
+					_exit_held = true
+					var ex := InputEventAction.new()
+					ex.action = "exit game"
+					ex.pressed = true
+					Input.parse_input_event(ex)
 		else:
 			_touches.erase(event.index)
+			if _touches.size() < 2 and _exit_held:
+				_exit_held = false
+				var ex2 := InputEventAction.new()
+				ex2.action = "exit game"
+				ex2.pressed = false
+				Input.parse_input_event(ex2)
+	elif event is InputEventScreenDrag:
+		_touches[event.index] = event.position
+		_hover_at(event.position)
+
+
+func _hover_at(pos: Vector2) -> void:
+	# Feed hover position so MouseRaycast/PickupIndicator show the
+	# lift + item description under the finger (desktop hover).
+	var mm := InputEventMouseMotion.new()
+	mm.position = pos
+	mm.global_position = pos
+	Input.parse_input_event(mm)
+
+
+func should_defer_touch_tap(branch: Variant) -> bool:
+	# Called from patched InteractionManager._input. First touch
+	# tap on an item/shotgun selects it (description shows);
+	# tapping the same target again interacts. Desktop mouse
+	# (no recent ScreenTouch) is never deferred.
+	if branch == null or not is_instance_valid(branch):
+		return false
+	if Time.get_ticks_msec() - _touch_msec > 600:
+		return false
+	var alias := str(branch.get("interactionAlias"))
+	if alias not in ["item", "shotgun"]:
+		return false
+	var now := Time.get_ticks_msec()
+	if branch.get_instance_id() == _select_branch_id \
+			and now - _select_msec < 6000:
+		_select_branch_id = 0
+		print("S15_TOUCH_CONFIRM alias=", alias)
+		return false
+	_select_branch_id = branch.get_instance_id()
+	_select_msec = now
+	print("S15_TOUCH_SELECT alias=", alias)
+	return true
 
 
 func _mem_str() -> String:
@@ -195,6 +264,7 @@ func _process(delta: float) -> void:
 		else:
 			_mask.color = Color(0, 0, 0, 0)
 	_sync_special()
+	_calibrate_env()
 	_scan_cooldown -= delta
 	if _scan_cooldown > 0.0:
 		return
@@ -209,6 +279,10 @@ func _process(delta: float) -> void:
 		_hidden_by_us.clear()
 		_special_gi.clear()
 		_viewblocker = null
+		# Keep _env/_env_last: re-collecting the same env must
+		# not re-transform already-calibrated values. A new
+		# scene's env is a different instance and replaces it.
+		_collect_scene_name = scene.name
 		_collect(scene)
 		_center_dialogue_ui(scene)
 		_repair_normal_textures(scene)
@@ -227,6 +301,22 @@ func _process(delta: float) -> void:
 
 
 func _collect(node: Node) -> void:
+	if node is WorldEnvironment:
+		var env := (node as WorldEnvironment).environment
+		if env and env.adjustment_enabled and env != _env:
+			_env = env
+			_env_last = Vector3(-999, -999, -999)
+			# main sat=0.26 / menu sat=0.36 authored. Profile
+			# sticks to this env instance (calibrated sat=0.33
+			# must not re-detect as menu on the next scan).
+			var epath := str(node.get_path())
+			_env_profile = "main" if "/main/" in epath \
+					else "menu" if "/menu/" in epath \
+					else _collect_scene_name \
+					if _collect_scene_name in ["main", "menu"] \
+					else ("main" if env.adjustment_saturation < 0.31
+					else "menu")
+			print("S15_ENV_PROFILE ", _env_profile)
 	if node is GeometryInstance3D:
 		_gi_cache.append(node)
 	if node is ColorRect:
@@ -282,6 +372,28 @@ func _assert_fullscreen_rects() -> void:
 				_rect_cache.size(), fails, str(vp)])
 
 
+func _calibrate_env() -> void:
+	if _env == null or not is_instance_valid(_env):
+		return
+	var cur := Vector3(_env.adjustment_brightness,
+			_env.adjustment_contrast, _env.adjustment_saturation)
+	if cur.is_equal_approx(_env_last):
+		return  # our own write; wait for animation/authored change
+	var out := cur
+	if _env_profile == "main":
+		out.x = clampf(0.98 + (cur.x - 1.49) * 0.60, 0.25, 4.0)
+		out.y = clampf(0.72 + (cur.y - 0.80) * 0.90, 0.5, 3.0)
+		out.z = 0.32
+	else:
+		out.x = clampf(1.22 + (cur.x - 1.49) * 0.70, 0.25, 4.0)
+	_env.adjustment_brightness = out.x
+	_env.adjustment_contrast = out.y
+	_env.adjustment_saturation = out.z
+	_env_last = out
+	print("S15_ENV_CAL profile=", _env_profile, " authored=", cur,
+			" calibrated=", out)
+
+
 func _log_env(node: Node) -> void:
 	# Log authored env values only; never modify them (v12).
 	if node is WorldEnvironment:
@@ -305,12 +417,21 @@ func _sync_special() -> void:
 			var found := _cached_scene.find_child(nm, true, false)
 			if found is GeometryInstance3D:
 				_special_gi.append(found)
-	_sync_transparency(_special_gi)
+	_sync_transparency(_special_gi, true)
 
 
-func _sync_transparency(list: Array) -> void:
+func _sync_transparency(list: Array, direct := false) -> void:
 	for gi in list:
 		if not is_instance_valid(gi):
+			continue
+		if direct:
+			# text you/dealer + blood: authored visible=false and
+			# animations only drive transparency (v15 root cause).
+			var want: bool = gi.transparency < 0.99
+			if gi.visible != want:
+				gi.visible = want
+				print("S15_SPECIAL_VIS ", gi.name, " visible=", want,
+						" transp=", gi.transparency)
 			continue
 		var id: int = gi.get_instance_id()
 		if gi.transparency >= 0.99:

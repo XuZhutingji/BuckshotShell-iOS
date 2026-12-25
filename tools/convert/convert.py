@@ -555,6 +555,10 @@ _RAYCAST_REFRESH = (
     "\t\tmouseRay.get_selection()\n"
     "\t\tCheckPickupLerp()\n"
     "\t\tCheckInteractionBranch()\n"
+    # v15: first touch tap selects item/shotgun (description),
+    # second tap interacts; desktop mouse never deferred.
+    "\t\tif TouchOverlay.should_defer_touch_tap(activeInteractionBranch):\n"
+    "\t\t\treturn\n"
     "\t\tMainInteractionEvent()")
 SCRIPT_PATCHES = {
     # Godot 4.3: @export Node vars illegal in Resource-derived class
