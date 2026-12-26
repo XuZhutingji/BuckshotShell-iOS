@@ -37,6 +37,15 @@ extends CanvasLayer
 ##   coverage is asserted against the viewport in the log.
 ## - Own fullscreen mask mirrors the game's viewblocker (color x
 ##   modulate, process_priority after AnimationPlayers).
+## - Grain/heat (v18): original renders 960x540 viewport-stretch;
+##   shell rendered ~1890px wide uncapped 120Hz, so the authored
+##   7-level posterization quantized per physical pixel = fine
+##   speckle + heat. Now adaptive 3D scale targeting ~1250px
+##   render width (0.38-0.62, frame-time driven), MSAA 2x,
+##   90fps cap (60 is the floor, not the ceiling; 120 uncapped
+##   was the heat), hidden post BackBufferCopies disabled
+##   (3-4 wasted fullscreen copies/frame), omni shadows dual-
+##   paraboloid + 2048 atlas. Env authored values untouched.
 ## - Crash evidence: scene changes, memory heartbeat and frame
 ##   spikes append to user://加载日志.txt with flush per line.
 
@@ -76,6 +85,12 @@ var _exit_held := false
 var _menu_manager: Node = null  # v16 menu guard
 var _mouse_blocker: Control = null
 var _menu_guard_logged := false
+var _scale_3d := 0.46  # adaptive 3D render scale (v18)
+var _scale_max := 0.62
+var _adapt_cooldown := 1.0
+var _frame_ema := 1.0 / 60.0
+var _post_bbc: Array = []  # BackBufferCopy nodes, per scene
+var _rects_logged := "" 
 
 
 func _ready() -> void:
@@ -84,17 +99,24 @@ func _ready() -> void:
 	# frame; default priority raced the fade and lagged a frame.
 	process_priority = 100
 	_t0_msec = Time.get_ticks_msec()
-	# v14 perf (user correction): do NOT cap at 60 -- 60 is the
-	# floor to maintain, not a ceiling. Keep fps uncapped (120Hz
-	# panel) and protect the floor by cutting render cost: 3D at
-	# 0.66 scale (still ~1890px wide, above the 960 design width;
-	# posterized look hides bilinear upscale), UI stays native.
-	Engine.max_fps = 0
+	# v18 perf/grain: 60fps is the floor, not a ceiling (user),
+	# but uncapped 120Hz at ~1890px render width made the phone
+	# hot and the authored 7-level posterization speckled per
+	# physical pixel. Original renders 960x540 viewport-stretch.
+	# Cap 90 (still well above the 60 floor, 25% less work than
+	# 120) + adaptive 3D scale targeting ~1250px render width.
+	Engine.max_fps = 90
+	var win_w := float(maxi(DisplayServer.window_get_size().x, 1170))
+	_scale_3d = clampf(1250.0 / win_w, 0.38, 0.55)
 	var vp_rid := get_viewport().get_viewport_rid()
 	RenderingServer.viewport_set_scaling_3d_mode(vp_rid,
 			RenderingServer.VIEWPORT_SCALING_3D_MODE_BILINEAR)
-	RenderingServer.viewport_set_scaling_3d_scale(vp_rid, 0.66)
-	print("S14_PERF max_fps=0 scaling_3d=0.66")
+	RenderingServer.viewport_set_scaling_3d_scale(vp_rid, _scale_3d)
+	RenderingServer.viewport_set_msaa_3d(vp_rid,
+			RenderingServer.VIEWPORT_MSAA_2X)
+	RenderingServer.viewport_set_positional_shadow_atlas_size(vp_rid, 2048, false)
+	print("S18_PERF max_fps=90 scaling_3d=%.2f msaa=2 shadow_atlas=2048"
+			% _scale_3d)
 	_mask = ColorRect.new()
 	_mask.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_mask.offset_left = -8.0
@@ -113,6 +135,25 @@ func _ready() -> void:
 		safe_bottom = float(win.y - (area.position.y + area.size.y))
 	print("SHELL_TOUCH_OVERLAY_READY safe=", safe_left, ",", safe_right,
 			",", safe_bottom)
+
+
+func adapt_scale(cur: float, fps: float) -> float:
+	# Pure step function (S18 probe): drop fast below the 60
+	# floor, climb slowly with headroom, hold in between.
+	if fps < 58.0:
+		return maxf(0.38, cur - 0.05)
+	if fps > 85.0:
+		return minf(_scale_max, cur + 0.03)
+	return cur
+
+
+func _apply_scale(v: float) -> void:
+	if absf(v - _scale_3d) < 0.001:
+		return
+	_scale_3d = v
+	RenderingServer.viewport_set_scaling_3d_scale(
+			get_viewport().get_viewport_rid(), _scale_3d)
+	print("S18_SCALE %.2f" % _scale_3d)
 
 
 func _notification(what: int) -> void:
@@ -255,6 +296,16 @@ func _mem_str() -> String:
 
 
 func _process(delta: float) -> void:
+	if delta > 0.0 and delta < 0.25:
+		_frame_ema = lerpf(_frame_ema, delta, 0.05)
+	_adapt_cooldown -= delta
+	if _adapt_cooldown <= 0.0 and not _changing_scene:
+		_adapt_cooldown = 0.5
+		var fps := 1.0 / maxf(_frame_ema, 0.0001)
+		# Menu/static scenes: cap render scale, no need for more.
+		var cap := 0.45 if _scene_name() in ["menu", ""] else _scale_max
+		_apply_scale(minf(adapt_scale(_scale_3d, fps), cap))
+	_sync_post_copies()
 	if delta > _worst_delta:
 		_worst_delta = delta
 	_spike_cooldown -= delta
@@ -270,10 +321,10 @@ func _process(delta: float) -> void:
 	if _heartbeat_cooldown <= 0.0:
 		_heartbeat_cooldown = 5.0
 		var sc := get_tree().current_scene
-		_append_log("心跳 场景=%s %s fps=%d min_fps=%d" % [
+		_append_log("心跳 场景=%s %s fps=%d min_fps=%d scale=%.2f" % [
 				sc.name if sc else "?", _mem_str(),
 				Engine.get_frames_per_second(),
-				int(1.0 / maxf(_worst_delta, 0.0001))])
+				int(1.0 / maxf(_worst_delta, 0.0001)), _scale_3d])
 		_worst_delta = 0.0
 	if _mask and not _changing_scene:
 		if is_instance_valid(_viewblocker) and _viewblocker.visible:
@@ -296,6 +347,7 @@ func _process(delta: float) -> void:
 		_rect_cache.clear()
 		_hidden_by_us.clear()
 		_special_gi.clear()
+		_post_bbc.clear()
 		_viewblocker = null
 		_menu_manager = null
 		_mouse_blocker = null
@@ -303,6 +355,8 @@ func _process(delta: float) -> void:
 		_collect_scene_name = scene.name
 		_collect(scene)
 		_center_dialogue_ui(scene)
+		_enhance_materials(scene)
+		_tune_lights(scene)
 		_repair_normal_textures(scene)
 		_log_env(scene)
 		print("S8_SCENE_CACHE scene=", scene.name, " gi=", _gi_cache.size(),
@@ -314,12 +368,22 @@ func _process(delta: float) -> void:
 	# Re-assert fullscreen coverage every scan: animations/scripts
 	# must not be able to shrink a quad back under the viewport.
 	_assert_fullscreen_rects()
+	# Search special nodes at scan cadence (0.25s), not per frame:
+	# menu has none, and per-frame find_child walked the whole
+	# tree 120x/s (v18 heat). They may appear after cache build.
+	if _special_gi.is_empty() and is_instance_valid(_cached_scene):
+		for nm in ["blood splatter plane", "text you", "text dealer"]:
+			var found := _cached_scene.find_child(nm, true, false)
+			if found is GeometryInstance3D:
+				_special_gi.append(found)
 	_menu_guard()
 	_assert_subtitle_center()
 	_sync_transparency(_gi_cache)
 
 
 func _collect(node: Node) -> void:
+	if node is BackBufferCopy:
+		_post_bbc.append(node)
 	if node.name == "menu manager" and node.has_method("SkipIntro"):
 		_menu_manager = node
 	if node.name == "mouse blocker" and node is Control:
@@ -376,8 +440,11 @@ func _assert_fullscreen_rects() -> void:
 			fails += 1
 			print("S12_RECT_FAIL ", cr.get_path(), " rect=", r, " vp=", vp)
 	if not _rect_cache.is_empty():
-		print("S12_RECTS n=%d fails=%d vp=%s" % [
-				_rect_cache.size(), fails, str(vp)])
+		var line := "S12_RECTS n=%d fails=%d vp=%s" % [
+				_rect_cache.size(), fails, str(vp)]
+		if line != _rects_logged:
+			_rects_logged = line
+			print(line)
 
 
 func _menu_guard() -> void:
@@ -422,11 +489,6 @@ func _sync_special() -> void:
 	# frame (fade-out/show animations are short); they may also
 	# appear after the per-scene cache was built, so track them
 	# by name and refresh the refs when missing.
-	if _special_gi.is_empty() and is_instance_valid(_cached_scene):
-		for nm in ["blood splatter plane", "text you", "text dealer"]:
-			var found := _cached_scene.find_child(nm, true, false)
-			if found is GeometryInstance3D:
-				_special_gi.append(found)
 	_sync_transparency(_special_gi, true)
 
 
@@ -506,6 +568,85 @@ func _assert_subtitle_center() -> void:
 			var want := float(sub.get_meta("s14_base_x")) + _subtitle_dx
 			if absf((sub as Control).position.x - want) > 0.5:
 				(sub as Control).position.x = want
+
+
+func _sync_post_copies() -> void:
+	# v18 heat: hidden post passes (color precision / dithering /
+	# test, + vignette overlay on Mobile) kept copy_mode=VIEWPORT,
+	# i.e. 3-4 wasted fullscreen backbuffer copies every frame at
+	# panel resolution. Only copy when the quad actually shows.
+	for bbc in _post_bbc:
+		if not is_instance_valid(bbc):
+			continue
+		var quad: Node = bbc.get_child(0) \
+				if bbc.get_child_count() > 0 else null
+		var vis: bool = quad is CanvasItem \
+				and (quad as CanvasItem).is_visible_in_tree()
+		var want := BackBufferCopy.COPY_MODE_VIEWPORT if vis \
+				else BackBufferCopy.COPY_MODE_DISABLED
+		if bbc.copy_mode != want:
+			bbc.copy_mode = want
+			print("S18_POST_COPY ", bbc.get_parent().name,
+					" mode=", want)
+
+
+func _enhance_materials(scene: Node) -> void:
+	# Anisotropic filtering on all materials (grazing-angle table
+	# textures speckled without it) + shell color separation:
+	# authored live (1,.28,.29) / blank (.29,.5,1) wash out under
+	# env saturation 0.26 + 7-level posterization. Boost only
+	# these two materials; global tone untouched.
+	var seen := {}
+	var aniso := 0
+	for mi in scene.find_children("*", "MeshInstance3D", true, false):
+		var mesh := (mi as MeshInstance3D).mesh
+		if mesh == null:
+			continue
+		for si in mesh.get_surface_count():
+			var mat := (mi as MeshInstance3D) \
+					.get_surface_override_material(si)
+			if mat == null:
+				mat = mesh.surface_get_material(si)
+			if not (mat is BaseMaterial3D):
+				continue
+			var bm := mat as BaseMaterial3D
+			if seen.has(bm.get_instance_id()):
+				continue
+			seen[bm.get_instance_id()] = true
+			if bm.texture_filter \
+					!= BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC:
+				bm.texture_filter = \
+						BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+				aniso += 1
+	for pair in [["res://materials/mat_shell live.tres",
+					Color(1.0, 0.03, 0.05)],
+			["res://materials/mat_shell blank.tres",
+					Color(0.02, 0.25, 1.0)]]:
+		if ResourceLoader.exists(pair[0]):
+			var bm := load(pair[0]) as BaseMaterial3D
+			if bm:
+				bm.albedo_color = pair[1]
+				bm.emission_enabled = true
+				bm.emission = pair[1]
+				bm.emission_energy_multiplier = 0.55
+				print("S18_SHELL_BOOST ", pair[0], " ", pair[1])
+	print("S18_ANISO materials=", seen.size(), " changed=", aniso)
+
+
+func _tune_lights(scene: Node) -> void:
+	# 18 shadow-casting omni lights (cube shadow maps) authored
+	# for desktop Forward+. Dual-paraboloid is far cheaper on
+	# Mobile; posterized look hides the difference.
+	var tuned := 0
+	for n in scene.find_children("*", "OmniLight3D", true, false):
+		var omni := n as OmniLight3D
+		if omni.shadow_enabled \
+				and omni.omni_shadow_mode \
+				!= OmniLight3D.SHADOW_DUAL_PARABOLOID:
+			omni.omni_shadow_mode = OmniLight3D.SHADOW_DUAL_PARABOLOID
+			tuned += 1
+	if tuned > 0:
+		print("S18_SHADOW_TUNE omni_dual_paraboloid=", tuned)
 
 
 func _repair_normal_textures(scene: Node) -> void:
