@@ -307,3 +307,92 @@ workflows:
       - simulator-info.txt
       - sim-logs/*.log
       - sim-logs/*.txt
+
+  # Android APK (manual): same shell, debug-signed so it installs
+  # directly (no 7-day expiry like free iOS signing). arm64 only.
+  # game.pck import on device: Android/data/com.xu.buckshotshell/files/
+  # (user://; open the app once first so the folder exists).
+  buckshotshell-android-apk:
+    name: BuckshotShell Android APK (debug)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      vars:
+        GODOT_VERSION: "4.3-stable"
+    scripts:
+      - name: Download Godot and export templates
+        script: |
+          set -euxo pipefail
+          curl -sL -o godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_macos.universal.zip"
+          unzip -q godot.zip
+          curl -sL -o templates.tpz "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_export_templates.tpz"
+          mkdir -p "$HOME/Library/Application Support/Godot/export_templates/4.3.stable"
+          unzip -q templates.tpz
+          cp templates/* "$HOME/Library/Application Support/Godot/export_templates/4.3.stable/"
+          ./Godot.app/Contents/MacOS/Godot --version
+      - name: Generate app icon (shell-drawn)
+        script: |
+          python3 -m pip install --quiet pillow || pip3 install --quiet pillow
+          python3 tools/make_icon.py
+          ls -la shell/icon-*.png
+      - name: Set up JDK 17, Android SDK and debug keystore
+        script: |
+          set -euxo pipefail
+          export JAVA_HOME=$(/usr/libexec/java_home -v 17)
+          "$JAVA_HOME/bin/java" -version
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}"
+          echo "Android SDK: $SDK"
+          ls "$SDK"
+          SDKMANAGER=$(find "$SDK/cmdline-tools" -name sdkmanager -type f | head -1)
+          echo "sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses > /dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK" "platform-tools" "build-tools;34.0.0" "platforms;android-34" "cmdline-tools;latest"
+          mkdir -p build/android
+          "$JAVA_HOME/bin/keytool" -genkeypair -v \
+            -keystore "$PWD/build/android/debug.keystore" \
+            -storepass android -keypass android \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+          # Godot reads JDK/SDK/keystore paths from editor settings.
+          GODOT_CFG="$HOME/Library/Application Support/Godot"
+          mkdir -p "$GODOT_CFG"
+          ./Godot.app/Contents/MacOS/Godot --headless --path shell --import || true
+          python3 - "$GODOT_CFG/editor_settings-4.3.tres" "$JAVA_HOME" "$SDK" "$PWD/build/android/debug.keystore" <<'PYEOF'
+          import pathlib, sys
+          path, java, sdk, ks = sys.argv[1:5]
+          p = pathlib.Path(path)
+          text = p.read_text() if p.exists() else '[gd_resource type="EditorSettings" format=3]\n\n[resource]\n'
+          vals = {
+              "export/android/java_sdk_path": java,
+              "export/android/android_sdk_path": sdk,
+              "export/android/debug_keystore": ks,
+              "export/android/debug_keystore_user": "androiddebugkey",
+              "export/android/debug_keystore_pass": "android",
+              "export/android/debug_user": "androiddebugkey",
+              "export/android/debug_password": "android",
+          }
+          for k, v in vals.items():
+              line = f'{k} = "{v}"'
+              if k + " " in text or k + "=" in text:
+                  import re
+                  text = re.sub(rf'^{k}.*$', line, text, flags=re.M)
+              else:
+                  text = text.rstrip() + "\n" + line + "\n"
+          p.write_text(text)
+          print(p.read_text())
+          PYEOF
+      - name: Export Android APK (debug signed)
+        script: |
+          set -euxo pipefail
+          export JAVA_HOME=$(/usr/libexec/java_home -v 17)
+          mkdir -p build/android
+          ./Godot.app/Contents/MacOS/Godot --headless --path shell \
+            --export-debug "Android" "$PWD/build/android/BuckshotShell.apk" 2>&1 | tee build/android/export.log
+          ls -lh build/android/
+          test -s build/android/BuckshotShell.apk
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}"
+          "$SDK/build-tools/34.0.0/apksigner" verify --verbose build/android/BuckshotShell.apk
+          "$SDK/build-tools/34.0.0/aapt" dump badging build/android/BuckshotShell.apk | head -5
+    artifacts:
+      - build/android/BuckshotShell.apk
+      - build/android/export.log
