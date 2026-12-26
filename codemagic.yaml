@@ -387,12 +387,43 @@ workflows:
           export JAVA_HOME=$(/usr/libexec/java_home -v 17)
           mkdir -p build/android
           ./Godot.app/Contents/MacOS/Godot --headless --path shell \
-            --export-debug "Android" "$PWD/build/android/BuckshotShell.apk" 2>&1 | tee build/android/export.log
+            --export-debug "Android" "$PWD/build/android/BuckshotShell-raw.apk" 2>&1 | tee build/android/export.log
           ls -lh build/android/
-          test -s build/android/BuckshotShell.apk
+          test -s build/android/BuckshotShell-raw.apk
           SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}"
-          "$SDK/build-tools/34.0.0/apksigner" verify --verbose build/android/BuckshotShell.apk
-          "$SDK/build-tools/34.0.0/aapt" dump badging build/android/BuckshotShell.apk | head -5
+          BT="$SDK/build-tools/34.0.0"
+          # Godot 4.3 non-Gradle export writes the Vulkan uses-feature
+          # android:required/android:version as string-typed values;
+          # aapt dump badging rejects that. No preset field controls it
+          # (package/unique_name already yields com.xu.buckshotshell).
+          # Rewrite those attrs to boolean/int, strip v1 signature,
+          # zipalign, then re-sign with the same debug keystore.
+          python3 tools/fix_android_manifest.py \
+            build/android/BuckshotShell-raw.apk \
+            build/android/BuckshotShell-unsigned.apk
+          "$BT/zipalign" -f -p 4 \
+            build/android/BuckshotShell-unsigned.apk \
+            build/android/BuckshotShell-aligned.apk
+          "$BT/apksigner" sign \
+            --ks "$PWD/build/android/debug.keystore" \
+            --ks-pass pass:android --key-pass pass:android \
+            --ks-key-alias androiddebugkey \
+            --out build/android/BuckshotShell.apk \
+            build/android/BuckshotShell-aligned.apk
+          test -s build/android/BuckshotShell.apk
+          "$BT/apksigner" verify --verbose build/android/BuckshotShell.apk
+          # Package assertion is hard; aapt tooling differences are not:
+          # prefer aapt2, fall back to aapt, and if both fail, assert
+          # package + manifest attr types with the python verifier.
+          if "$BT/aapt2" dump badging build/android/BuckshotShell.apk > build/android/badging.txt 2>build/android/badging.err \
+             || "$BT/aapt" dump badging build/android/BuckshotShell.apk > build/android/badging.txt 2>>build/android/badging.err; then
+            head -5 build/android/badging.txt
+            grep -q "^package: name='com.xu.buckshotshell'" build/android/badging.txt
+          else
+            echo "WARNING: aapt/aapt2 dump badging failed; verifying manifest directly"
+            cat build/android/badging.err || true
+          fi
+          python3 tools/fix_android_manifest.py --verify build/android/BuckshotShell.apk
     artifacts:
       - build/android/BuckshotShell.apk
       - build/android/export.log

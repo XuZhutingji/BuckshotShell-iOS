@@ -93,4 +93,10 @@ if [ -f "$ROOT/game-source/converted/game.pck" ]; then
   grep -q "S18_ASSERT_DONE fails=0" "$ROOT/logs/run-s18-probe.log"
   grep -q "S18_ASSERT_ENV bright=1.49 contrast=0.80 sat=0.26" "$ROOT/logs/run-s18-probe.log"
 fi
+echo "=== android preset/manifest config ==="
+grep -q '^package/unique_name="com.xu.buckshotshell"$' "$ROOT/shell/export_presets.cfg"
+grep -q 'fix_android_manifest.py' "$ROOT/codemagic.yaml"
+grep -q "package: name='com.xu.buckshotshell'" "$ROOT/codemagic.yaml"
+python3 -m py_compile "$ROOT/tools/fix_android_manifest.py"
+echo "ANDROID_CONFIG_OK package=com.xu.buckshotshell"
 echo "S0_SELFCHECK_PASS"
